@@ -202,6 +202,8 @@ How results are reported:
 
 The limits work like `strata diff`'s [limit flags](usage.md#limits): they use the comparison's measurement, never the precise counts. Being over a limit means the configuration passed a number your workflow chose, not that it got worse.
 
+`precise: 'true'` does not change what a limit checks. Its totals appear in the summary and the JSON, and they cover every file a provider reads, not only what it keeps at session start. To hold a budget in Claude's tokens, set the limit from a ratio measured on your default branch, as described in [a budget in one agent's own tokens](usage.md#a-budget-in-one-agents-own-tokens).
+
 ## README image
 
 The same step can keep a history image and badge up to date for your README. Set `image-branch`, run the workflow on pushes to your default branch as well, and give it write access:
