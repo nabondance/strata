@@ -519,7 +519,7 @@ async function analyze(args: string[]): Promise<void> {
     ? checkLimits(limits.limits, {
         total: { before: null, after: latest?.estimatedTokens ?? 0 },
         ...(limits.measurement === "provider"
-          ? { upFront: own, uncounted, measurement: "provider" as const }
+          ? { upFront: own, uncounted, ownCounted: new Set(own.keys()), measurement: "provider" as const }
           : {
               upFront: new Map(keeping.map((context) => [context.provider, { before: null, after: context.tokens }])),
             }),

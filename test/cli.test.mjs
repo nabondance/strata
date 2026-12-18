@@ -513,6 +513,39 @@ test("--limit-measurement provider checks session-start limits against each agen
     assert.deepEqual(copilot.limits, [
       { name: "limit-up-front-tokens", agent: "copilot", limit: 5, before: 0, after: 0, result: "within" },
     ]);
+    // So is Gemini, which has no count here without --precise.
+    const gemini = JSON.parse(
+      diff("--format", "json", "--limit-up-front-tokens", "gemini=5", "--limit-measurement", "provider").stdout,
+    );
+    assert.deepEqual(gemini.limits, [
+      { name: "limit-up-front-tokens", agent: "gemini", limit: 5, before: 0, after: 0, result: "within" },
+    ]);
+    // An agent that keeps text only at the base keeps nothing at the head: zero, whatever its count.
+    const removed = JSON.parse(
+      strata([
+        "diff",
+        repo,
+        "--base",
+        head,
+        "--head",
+        base,
+        "--format",
+        "json",
+        "--limit-up-front-tokens",
+        "codex=0",
+        "--limit-up-front-increase",
+        "codex=0",
+        "--limit-measurement",
+        "provider",
+      ]).stdout,
+    );
+    assert.deepEqual(
+      removed.limits.map(({ name, before, after, result, measurement }) => [name, before, after, result, measurement]),
+      [
+        ["limit-up-front-tokens", codex, 0, "within", "provider"],
+        ["limit-up-front-increase", codex, 0, "within", "provider"],
+      ],
+    );
     assert.match(markdown.stdout, new RegExp(`\\| Codex \\| [^\\n]* \\| 0 → ${codex} \\(\\+${codex}\\) \\|`));
 
     // analyze checks the latest revision's own counts in the same way.

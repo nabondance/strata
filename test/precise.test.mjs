@@ -918,6 +918,24 @@ test("a session-start limit without the agent's own count is not applied", async
       /Over 1 of 3 limits set for this run; 2 not applied without an agent's own count\./,
     );
     // With only the agent that has no count, no limit was checked, so the step passes.
+    // Once its file is removed, Copilot keeps nothing at the head, so it is checked as zero.
+    const reversed = await compareGitCommitsWithProviders(repo, head, base, {
+      providerPlan: resolvePrecisePlan({ env: noKeys, run: cliStub({}), fetchImpl }),
+    });
+    const removed = checkLimits(
+      [
+        { name: "limit-up-front-tokens", agent: "copilot", value: 1 },
+        { name: "limit-up-front-increase", agent: "copilot", value: 1 },
+      ],
+      limitFigures(reversed, "provider"),
+    );
+    assert.deepEqual(
+      removed.map(({ name, after, result, measurement }) => [name, after, result, measurement]),
+      [
+        ["limit-up-front-tokens", 0, "within", undefined],
+        ["limit-up-front-increase", 0, "within", undefined],
+      ],
+    );
     const claudeOnly = checkLimits([{ name: "limit-up-front-tokens", agent: "claude", value: 1 }], figures);
     assert.equal(limitResult(claudeOnly), "none");
     assert.match(limitLines(claudeOnly)[0], /^The 1 limit set for this run was not applied\.$/);

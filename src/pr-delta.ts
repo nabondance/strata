@@ -221,7 +221,8 @@ export function limitFigures(delta: PullRequestDelta, measurement: LimitMeasurem
   const own = new Map<SessionProvider, LimitFigure>();
   const uncounted = new Map<SessionProvider, UncountedReason>();
   const uncountedBase = new Map<SessionProvider, UncountedReason>();
-  for (const { provider } of keeping) {
+  const ownCounted = new Set<SessionProvider>();
+  for (const { provider, before, after } of keeping) {
     const totals = delta.providerTotals?.find((entry) => entry.provider === provider);
     const measured = delta.providerMeasurements?.find((entry) => entry.provider === provider);
     const counted = provider === "claude" || provider === "codex" || provider === "gemini";
@@ -232,12 +233,25 @@ export function limitFigures(delta: PullRequestDelta, measurement: LimitMeasurem
         : measured.accuracy === "estimate"
           ? "estimate"
           : "partial";
-    // An absolute limit needs only the head's count; an increase needs the base's too.
-    if (totals?.beforeUpFrontTokens === undefined) uncountedBase.set(provider, reason);
-    if (totals?.afterUpFrontTokens === undefined) uncounted.set(provider, reason);
-    else own.set(provider, { before: totals.beforeUpFrontTokens ?? null, after: totals.afterUpFrontTokens });
+    // A side that keeps nothing is zero in any count. Otherwise an absolute limit needs only the
+    // head's own count, and an increase needs the base's too.
+    const side = (keeps: boolean, tokens: number | undefined) => (!keeps ? 0 : tokens);
+    const start = side(keepsUpFront(before), totals?.beforeUpFrontTokens);
+    const end = side(keepsUpFront(after), totals?.afterUpFrontTokens);
+    // Keeping nothing at the head, an increase is at most zero, whatever the base's count.
+    if (start === undefined && keepsUpFront(after)) uncountedBase.set(provider, reason);
+    if (end === undefined) {
+      uncounted.set(provider, reason);
+      continue;
+    }
+    own.set(provider, { before: start ?? null, after: end });
+    if (
+      (keepsUpFront(after) && totals?.afterUpFrontTokens !== undefined) ||
+      (keepsUpFront(before) && totals?.beforeUpFrontTokens !== undefined)
+    )
+      ownCounted.add(provider);
   }
-  return { total, upFront: own, uncounted, uncountedBase, measurement };
+  return { total, upFront: own, uncounted, uncountedBase, ownCounted, measurement };
 }
 
 /**

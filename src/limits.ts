@@ -94,10 +94,12 @@ export interface LimitFigures {
   uncounted?: Map<SessionProvider, UncountedReason>;
   /** The same at the base, which only increase limits need; such an agent's figure has a `null` before. */
   uncountedBase?: Map<SessionProvider, UncountedReason>;
+  /** With `measurement: "provider"`: the agents whose figure comes from their own count, at a side where they keep text. */
+  ownCounted?: Set<SessionProvider>;
   measurement?: LimitMeasurement;
 }
 
-const counted = ["claude", "codex", "gemini"] as const satisfies readonly SessionProvider[];
+const countedAgents = ["claude", "codex", "gemini"] as const satisfies readonly SessionProvider[];
 
 /**
  * An agent's own count of what it keeps at session start: its count of each file it keeps, plus
@@ -110,7 +112,7 @@ export function ownUpFrontTokens(
   measured: { accuracy: string } | undefined,
   countOf: (component: Component) => number | undefined,
 ): number | UncountedReason {
-  if (!(counted as readonly string[]).includes(context.provider)) return "none";
+  if (!(countedAgents as readonly string[]).includes(context.provider)) return "none";
   // Not counted in this run, even when it keeps only skill listings: --precise would count it.
   if (!measured) return "not-counted";
   if (measured.accuracy === "estimate") return "estimate";
@@ -211,8 +213,8 @@ export function checkLimits(limits: readonly Limit[], figures: LimitFigures): Li
         continue;
       }
       const figure = figures.upFront.get(agent) ?? { before: figures.total.before === null ? null : 0, after: 0 };
-      // An agent with no count of its own that keeps nothing is checked as zero, not in a count of its own.
-      checks.push(check(limit, agent, figure, own && (counted as readonly string[]).includes(agent)));
+      // An agent that keeps nothing is checked as zero, which takes no count of its own.
+      checks.push(check(limit, agent, figure, own && !!figures.ownCounted?.has(agent)));
     }
     if (general && !applied) {
       const result = sessionProviders.some(keeps) ? "replaced" : "no-agent";
