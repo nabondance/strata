@@ -170,7 +170,7 @@ For precise totals per provider, set `precise: 'true'` and give the step the API
 
 A job that signs in `gcloud` first, for example with `google-github-actions/auth`, can count through Vertex AI instead of a Gemini key. Claude also counts through Vertex AI when the step has no `ANTHROPIC_API_KEY`. Pull requests from forks do not receive secrets, so their counts fall back to the estimate.
 
-When Codex reads a file at either commit, the summary gains a table of each provider's totals at both commits, counted on the runner. With `precise: 'true'`, Claude and Gemini join it, with the host that counted them.
+When Codex reads a file at either commit, the summary gains a table of each provider's totals at both commits, counted on the runner. With `precise: 'true'`, Claude and Gemini join it, with the host that counted them. Its `At session start` column gives each provider's own count of what it keeps at session start: the files it keeps, plus skill listings in the byte estimate.
 
 ## Limits
 
@@ -192,6 +192,7 @@ The Action can check token limits. No limit is set by default: each limit input 
 | `limit-increase`          | Its growth from base to head                                                                                                            |
 | `limit-up-front-tokens`   | What each agent keeps at session start at the head: one number for every agent, or `agent=number` entries separated by spaces or commas |
 | `limit-up-front-increase` | Its growth from base to head, in the same form                                                                                          |
+| `limit-measurement`       | `estimate` (default) or `provider`: what the two session-start limits use, described below                                              |
 | `on-limit`                | `fail` (default) fails the step after the summary is written; `warn` lets it pass. Used only when a limit is set                        |
 
 How results are reported:
@@ -200,9 +201,28 @@ How results are reported:
 - Each limit that is passed adds an error or warning annotation that names it.
 - A session-start limit that applied to no agent adds a warning but never fails the step.
 
-The limits work like `strata diff`'s [limit flags](usage.md#limits): they use the comparison's measurement, never the precise counts. Being over a limit means the configuration passed a number your workflow chose, not that it got worse.
+The limits work like `strata diff`'s [limit flags](usage.md#limits). Being over a limit means the configuration passed a number your workflow chose, not that it got worse.
 
-`precise: 'true'` does not change what a limit checks. Its totals appear in the summary and the JSON, and they cover every file a provider reads, not only what it keeps at session start. To hold a budget in Claude's tokens, set the limit from a ratio measured on your default branch, as described in [a budget in one agent's own tokens](usage.md#a-budget-in-one-agents-own-tokens).
+### A budget in an agent's own tokens
+
+By default, limits use the byte estimate, which can be well below a model's own count. To hold a session-start budget in Claude's tokens, set `limit-measurement: provider` with `precise: 'true'` and a key:
+
+<!-- x-release-please-start-version -->
+```yaml
+      - uses: nabondance/strata@v0.9.0
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        with:
+          precise: 'true'
+          limit-up-front-tokens: claude=9000
+          limit-measurement: provider
+```
+<!-- x-release-please-end -->
+
+- `limit-up-front-tokens` and `limit-up-front-increase` then use each agent's own count of the files it keeps at session start, plus skill listings in the byte estimate. `limit-tokens` and `limit-increase` keep the estimate.
+- Codex is counted on the runner and needs neither `precise` nor a key.
+- A limit for an agent without its own count in the run is not applied: the step adds a warning and does not fail on it, and `limit-result` is `none` if no other limit was checked. This is the case on pull requests from forks, which receive no secrets, so Claude falls back to the estimate there. See [limits in an agent's own count](usage.md#limits-in-an-agents-own-count) for the other cases.
+- `precise: 'true'` without `limit-measurement: provider` does not change what a limit checks: its totals cover every file a provider reads, not only what it keeps at session start. To keep the estimate and send no text on every run, set the limit from a ratio measured once, as described in [calibrating the estimate](usage.md#calibrating-the-estimate-instead).
 
 ## README image
 
@@ -281,7 +301,7 @@ strata diff /path/to/repo --base <full-commit-id> --head <full-commit-id> --outp
 
 The last form writes both files from one comparison, as the Action does.
 
-The JSON delta has its own schema version, 14, and includes the report's measurement metadata. Both commits are measured the same way. The delta compares stored configuration in Git, not the context an agent loads in a session or the tokens you are billed for.
+The JSON delta has its own schema version, 15, and includes the report's measurement metadata. Both commits are measured the same way. The delta compares stored configuration in Git, not the context an agent loads in a session or the tokens you are billed for.
 
 ### What the delta contains
 

@@ -926,7 +926,7 @@ The badge is a stored-configuration figure like every other Strata total, not lo
 
 `strata diff` compares two supplied commits, each any revision Git resolves to a commit (`git rev-parse --verify --end-of-options <rev>^{commit}`, which is read-only), by reading their tracked Git trees directly. Its output names both by full commit ID. It does not check out revisions or write into the target repository. It uses the same path classification, instructional-text boundary, and measurement as the history report.
 
-Its JSON has its own schema version, currently 14. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
+Its JSON has its own schema version, currently 15. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
 
 | Version | Adds                                                                                                                                                                                                                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -940,6 +940,7 @@ Its JSON has its own schema version, currently 14. Compared components carry the
 | 12      | `limits` when a [limit](#limits) is set.                                                                                                                                                                                                                                                                                                                |
 | 13      | `providerMeasurements` and `providerTotals` for Codex without `--precise`, counted locally with `o200k_base`; the Markdown adds the provider table on every comparison that has Codex files. `--tokenizer` and `--model` are removed, so `measurement` is always the byte estimate.                                                                     |
 | 14      | Claude imports read without trailing punctuation and followed through symlinks in each tree, as in history version 21, so more imported files can be compared and totals can be larger than under version 13. `ignore` when `--ignore` is given, with both trees leaving out the paths it matches; the Markdown adds a line naming the patterns.        |
+| 15      | `beforeUpFrontTokens` and `afterUpFrontTokens` on `providerTotals`: each counted provider's own count of what it keeps at session start; the Markdown provider table adds an `At session start` column. `measurement`, `uncounted`, and the `no-count` result on `limits`, for `--limit-measurement provider`.                                          |
 
 `strata diff` resolves each commit's Gemini settings to decide which context files Gemini reads, for its up-front totals and, with `--precise`, its provider totals.
 
@@ -956,8 +957,9 @@ Limits are opt-in. Nothing is checked unless a limit is given, and none is set b
 | `--limit-up-front-tokens`   | yes           | yes, at the last revision |
 | `--limit-up-front-increase` | yes           | no                        |
 - **Tokens only.** Every limit is a whole number of tokens. Percentage limits were considered and left out: a percentage cannot be taken from a zero base, needs exact decimal comparison, and needs rounding that never contradicts its result, while a token limit has none of these cases. The percentage change is still shown beside each increase.
-- **Figures.** `--limit-tokens` and `--limit-increase` use the stored instructional text total, the same `comparison` or revision total the run reports. The session-start limits use each agent's `tokens` from [up-front context](#up-front-context): listed files plus skill listings, for a session at the repository root. All limits use the byte estimate. Provider counts (Codex's, and those from `--precise`) are not used, so a limit means the same with or without network access. A source-only file adds nothing to any limit.
-- **Agents.** A session-start limit without an agent applies to every agent that keeps text at session start (up-front tokens or files) at either commit, or, in `analyze`, at the last revision. An agent that only reads on demand has nothing to limit. `agent=n` sets one agent's limit and replaces the general one for that agent; it is checked even when that agent keeps nothing at session start, as zero tokens. When the general limit applies to no agent, it gives one entry that says why: `no-agent` when no agent keeps text at session start, `replaced` when each agent that does has its own limit. A limit that was set is never silently dropped.
+- **Figures.** `--limit-tokens` and `--limit-increase` use the stored instructional text total, the same `comparison` or revision total the run reports. The session-start limits use each agent's `tokens` from [up-front context](#up-front-context): listed files plus skill listings, for a session at the repository root. By default all limits use the byte estimate, and provider counts (Codex's, and those from `--precise`) are not used, so a limit means the same with or without network access. A source-only file adds nothing to any limit.
+- **An agent's own count.** A budget is usually set in one model's tokens, which the byte estimate can understate by a large margin. `--limit-measurement provider` checks the session-start limits against each agent's own count instead: its count of each file it keeps up front, plus skill listings in the byte estimate, since listing text is never sent to a provider. `--limit-tokens` and `--limit-increase` keep the estimate, because the stored-text total mixes every provider. Codex has a count on every run unless a version of its files is not UTF-8 text, which makes its whole count fall back to the estimate; `analyze` counts the whole history with one method, so such a version anywhere in it does that, while `strata diff` looks only at its two commits. Claude and Gemini have a count only with `--precise` and a credential; Copilot and Cursor never. An absolute limit needs the agent's own count at the head only; an increase limit needs it at both commits. A side where an agent keeps nothing at session start counts as zero tokens, since zero needs no count, so an agent removed at the head is within an absolute limit and an increase limit whatever its count at the base. A check carries `measurement: "provider"` only when a figure in it is the agent's own count. A limit for an agent that keeps text but has no own count in the run gives a `no-count` entry with the reason in `uncounted`: `none` (Copilot, Cursor), `not-counted` (Claude or Gemini without `--precise`), `estimate` (the count fell back to the estimate, as without a credential, on a pull request from a fork, or for text that is not UTF-8), or `partial` (a file the agent keeps has no count of its own, such as a file Claude imports that another tool owns and so is not counted for Claude). It is reported as not applied and never fails the run: failing would block every pull request from a fork, which receives no secrets, and falling back to the estimate would check a number chosen in one measurement against another. The default stays the estimate so existing limits keep their meaning; Codex's limits would otherwise change on every run. A dry run takes no provider counts, so `--dry-run` refuses `--limit-measurement provider`.
+- **Agents.** A session-start limit without an agent applies to every agent that keeps text at session start (up-front tokens or files) at either commit, or, in `analyze`, at the last revision. An agent that only reads on demand has nothing to limit. `agent=n` sets one agent's limit and replaces the general one for that agent; it is checked even when that agent keeps nothing at session start, as zero tokens. When the general limit applies to no agent, it gives one entry that says why: `no-agent` when no agent keeps text at session start, `replaced` when each agent that does has its own limit. Under `--limit-measurement provider`, an agent without its own count still takes the general limit, as a `no-count` entry. A limit that was set is never silently dropped.
 - **Comparisons.** A figure is over its limit when it is strictly greater. An absolute limit compares the head value. An increase limit compares head minus base, so a decrease is always within.
 
 ### Exit status and output
@@ -973,20 +975,23 @@ Limits are opt-in. Nothing is checked unless a limit is given, and none is set b
 
 `strata diff` also adds the `limits` array to its JSON (since schema version 12). Each entry has:
 
-| Field    | Value                                                        |
-| -------- | ------------------------------------------------------------ |
-| `name`   | the option without its dashes, such as `limit-tokens`        |
-| `agent`  | the agent, or `null` for the total and when not applied      |
-| `limit`  | the number set                                               |
-| `before` | the base value, or `null` for `analyze` and when not applied |
-| `after`  | the head value, or `null` when not applied                   |
-| `result` | `within`, `over`, `no-agent`, or `replaced`                  |
+| Field         | Value                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `name`        | the option without its dashes, such as `limit-tokens`                                                                          |
+| `agent`       | the agent the limit is for, or `null` for the total and for a general limit that applied to no agent                           |
+| `limit`       | the number set                                                                                                                 |
+| `before`      | the base value, or `null` for `analyze`, when not applied, and for an absolute limit on an agent with no own count at the base |
+| `after`       | the head value, or `null` when not applied                                                                                     |
+| `result`      | `within`, `over`, `no-agent`, `replaced`, or `no-count`                                                                        |
+| `measurement` | `provider` on a session-start limit checked against the agent's own count; absent otherwise                                    |
+| `uncounted`   | with `no-count`: `none`, `not-counted`, `estimate`, or `partial`                                                               |
 
 ### In the composite Action
 
 Inputs and limits:
 
-- The composite Action takes `limit-tokens`, `limit-increase`, `limit-up-front-tokens`, `limit-up-front-increase` (several `agent=n` entries separated by spaces or commas), and `on-limit`.
+- The composite Action takes `limit-tokens`, `limit-increase`, `limit-up-front-tokens`, `limit-up-front-increase` (several `agent=n` entries separated by spaces or commas), `limit-measurement`, and `on-limit`.
+- `limit-measurement` other than `estimate` is passed on as `--limit-measurement`, so Strata validates it and refuses `provider` without a session-start limit.
 - With a limit set, it passes them on with `--on-limit` and `--limit-annotations`, so Strata validates `on-limit` and writes the annotations. Without one, `on-limit` is ignored.
 - Strata's output streams to the log as the run goes. The Action writes the job summary, then fails the step only on a passed limit under `fail`. It writes no summary when Strata itself fails.
 

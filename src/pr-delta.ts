@@ -22,7 +22,16 @@ import {
   trackedFile,
   versionKey,
 } from "./inventory.js";
-import { keepsUpFront, type LimitCheck, type LimitFigures, limitLines } from "./limits.js";
+import {
+  keepsUpFront,
+  type LimitCheck,
+  type LimitFigure,
+  type LimitFigures,
+  type LimitMeasurement,
+  limitLines,
+  ownUpFrontTokens,
+  type UncountedReason,
+} from "./limits.js";
 import { McpServerLists } from "./mcp-servers.js";
 import { createMeasurer, type Measurement } from "./measurement.js";
 import type { ClaudeImport } from "./model.js";
@@ -84,6 +93,13 @@ export interface ProviderTotalDelta {
   beforeTokens: number;
   afterTokens: number;
   deltaTokens: number;
+  /**
+   * In the provider's own count, what it keeps at session start at each commit: its count of each
+   * file it keeps, plus skill listings in the byte estimate. Each is absent when the provider was
+   * counted with the estimate, or when a file it keeps at that commit has no count of its own.
+   */
+  beforeUpFrontTokens?: number;
+  afterUpFrontTokens?: number;
 }
 
 /** A provider's stored text listed up front at both commits, apart from what it reads on demand. */
@@ -96,7 +112,7 @@ export interface UpFrontDelta {
 }
 
 export interface PullRequestDelta {
-  schemaVersion: 14;
+  schemaVersion: 15;
   base: string;
   head: string;
   /** The `--ignore` patterns, as given, when there were any: both trees leave out the paths they match. */
@@ -108,7 +124,10 @@ export interface PullRequestDelta {
   /** How each provider was counted (Codex always, Claude and Gemini with `--precise`), and its totals at both commits. */
   providerMeasurements?: ProviderMeasurementMetadata[];
   providerTotals?: ProviderTotalDelta[];
-  /** With limits such as `--limit-tokens`: each limit checked, in the comparison's measurement. */
+  /**
+   * With limits such as `--limit-tokens`: each limit checked, in the comparison's measurement, or,
+   * for session-start limits under `--limit-measurement provider`, in each agent's own count.
+   */
   limits?: LimitCheck[];
 }
 
@@ -172,7 +191,7 @@ function readCommits(repo: string, base: string, head: string, ignore: readonly 
     ];
   });
   const delta: PullRequestDelta = {
-    schemaVersion: 14,
+    schemaVersion: 15,
     base: ids[0],
     head: ids[1],
     ...(ignore.length ? { ignore: [...ignore] } : {}),
@@ -180,20 +199,59 @@ function readCommits(repo: string, base: string, head: string, ignore: readonly 
     comparison: compareRevisions(before!, after!),
     upFront,
   };
-  return { delta, files, measured, snapshots };
+  return { delta, files, measured, snapshots, sides: [before!, after!] as const };
 }
 
-/** The figures a comparison's limits are checked against: the stored-text total and each agent's session-start tokens. */
-export function limitFigures(delta: PullRequestDelta): LimitFigures {
+/**
+ * The figures a comparison's limits are checked against: the stored-text total and each agent's
+ * session-start tokens, in the byte estimate or, with `provider`, in each agent's own count.
+ */
+export function limitFigures(delta: PullRequestDelta, measurement: LimitMeasurement = "estimate"): LimitFigures {
   const { comparison, upFront } = delta;
-  return {
-    total: { before: comparison.beforeTokens, after: comparison.afterTokens },
-    upFront: new Map(
-      upFront
-        .filter(({ before, after }) => keepsUpFront(before) || keepsUpFront(after))
-        .map((entry) => [entry.provider, { before: entry.before.tokens, after: entry.after.tokens }]),
-    ),
-  };
+  const keeping = upFront.filter(({ before, after }) => keepsUpFront(before) || keepsUpFront(after));
+  const total = { before: comparison.beforeTokens, after: comparison.afterTokens };
+  if (measurement === "estimate") {
+    return {
+      total,
+      upFront: new Map(
+        keeping.map((entry) => [entry.provider, { before: entry.before.tokens, after: entry.after.tokens }]),
+      ),
+    };
+  }
+  const own = new Map<SessionProvider, LimitFigure>();
+  const uncounted = new Map<SessionProvider, UncountedReason>();
+  const uncountedBase = new Map<SessionProvider, UncountedReason>();
+  const ownCounted = new Set<SessionProvider>();
+  for (const { provider, before, after } of keeping) {
+    const totals = delta.providerTotals?.find((entry) => entry.provider === provider);
+    const measured = delta.providerMeasurements?.find((entry) => entry.provider === provider);
+    const counted = provider === "claude" || provider === "codex" || provider === "gemini";
+    const reason: UncountedReason = !counted
+      ? "none"
+      : !measured
+        ? "not-counted"
+        : measured.accuracy === "estimate"
+          ? "estimate"
+          : "partial";
+    // A side that keeps nothing is zero in any count. Otherwise an absolute limit needs only the
+    // head's own count, and an increase needs the base's too.
+    const side = (keeps: boolean, tokens: number | undefined) => (!keeps ? 0 : tokens);
+    const start = side(keepsUpFront(before), totals?.beforeUpFrontTokens);
+    const end = side(keepsUpFront(after), totals?.afterUpFrontTokens);
+    // Keeping nothing at the head, an increase is at most zero, whatever the base's count.
+    if (start === undefined && keepsUpFront(after)) uncountedBase.set(provider, reason);
+    if (end === undefined) {
+      uncounted.set(provider, reason);
+      continue;
+    }
+    own.set(provider, { before: start ?? null, after: end });
+    if (
+      (keepsUpFront(after) && totals?.afterUpFrontTokens !== undefined) ||
+      (keepsUpFront(before) && totals?.beforeUpFrontTokens !== undefined)
+    )
+      ownCounted.add(provider);
+  }
+  return { total, upFront: own, uncounted, uncountedBase, ownCounted, measurement };
 }
 
 /**
@@ -221,7 +279,7 @@ export async function compareGitCommitsWithProviders(
   options: { providerPlan: ProviderCountPlan; onNotice?: (line: string) => void; ignore?: readonly string[] },
 ): Promise<PullRequestDelta> {
   const text = new TextCheck(countsLocally(options.providerPlan));
-  const { delta, files, measured, snapshots } = readCommits(repo, base, head, options.ignore ?? [], text);
+  const { delta, files, measured, snapshots, sides } = readCommits(repo, base, head, options.ignore ?? [], text);
   const all = files.flat();
   const geminiBlobs = new Set(
     snapshots.flatMap(({ snapshot, names }) =>
@@ -249,15 +307,37 @@ export async function compareGitCommitsWithProviders(
       0,
     );
   };
+  // The provider's own count of what it keeps at session start, or null when it has none.
+  const upFront = (index: number, measuredWith: ProviderMeasurementMetadata) => {
+    const { snapshot, names } = snapshots[index]!;
+    const blobs = new Map(snapshot.map((file) => [file.path, file.blob]));
+    const context = upFrontContext(sides[index]!.components, measuredWith.provider, names);
+    const tokens = ownUpFrontTokens(
+      context,
+      measuredWith,
+      (component) => counts.get(`${measuredWith.provider}\0${blobs.get(component.path)}`)?.tokens,
+    );
+    return typeof tokens === "number" ? tokens : null;
+  };
   // No counted provider reads stored text at either commit: the delta has no provider fields.
   if (!metadata.length) return delta;
   return {
     ...delta,
     providerMeasurements: metadata,
-    providerTotals: metadata.map(({ provider }) => {
+    providerTotals: metadata.map((measuredWith) => {
+      const { provider } = measuredWith;
       const beforeTokens = total(0, provider);
       const afterTokens = total(1, provider);
-      return { provider, beforeTokens, afterTokens, deltaTokens: afterTokens - beforeTokens };
+      const beforeUpFrontTokens = upFront(0, measuredWith);
+      const afterUpFrontTokens = upFront(1, measuredWith);
+      return {
+        provider,
+        beforeTokens,
+        afterTokens,
+        deltaTokens: afterTokens - beforeTokens,
+        ...(beforeUpFrontTokens !== null ? { beforeUpFrontTokens } : {}),
+        ...(afterUpFrontTokens !== null ? { afterUpFrontTokens } : {}),
+      };
     }),
   };
 }
@@ -276,7 +356,10 @@ function cell(value: string): string {
 /** The provider-count table: each provider's totals under the method it was counted with. */
 function providerLines(delta: PullRequestDelta): string[] {
   if (!delta.providerTotals?.length) return [];
-  const lines = ["| Provider | Counted with | Before | After | Δ tokens |", "| --- | --- | ---: | ---: | ---: |"];
+  const lines = [
+    "| Provider | Counted with | Before | After | Δ tokens | At session start |",
+    "| --- | --- | ---: | ---: | ---: | ---: |",
+  ];
   for (const totals of delta.providerTotals) {
     const measured = delta.providerMeasurements?.find(({ provider }) => provider === totals.provider);
     const how = !measured
@@ -284,16 +367,23 @@ function providerLines(delta: PullRequestDelta): string[] {
       : measured.accuracy === "estimate"
         ? "byte estimate"
         : `${measured.accuracy}, ${measured.model}${measured.recipient ? ` via ${measured.recipient}` : ", local"}${measured.wrapperTokens ? `, less a ${measured.wrapperTokens}-token message wrapper per file` : ""}`;
+    const { beforeUpFrontTokens: start, afterUpFrontTokens: end } = totals;
+    const atStart =
+      start === undefined && end === undefined
+        ? "—"
+        : start === undefined || end === undefined
+          ? `${start ?? "—"} → ${end ?? "—"}`
+          : `${start} → ${end} (${signed(end - start)})`;
     lines.push(
-      `| ${providerName[totals.provider]} | ${cell(how)} | ${totals.beforeTokens} | ${totals.afterTokens} | ${signed(totals.deltaTokens)} |`,
+      `| ${providerName[totals.provider]} | ${cell(how)} | ${totals.beforeTokens} | ${totals.afterTokens} | ${signed(totals.deltaTokens)} | ${atStart} |`,
     );
   }
   const sent = [...new Set((delta.providerMeasurements ?? []).flatMap(textRecipients))];
   lines.push(
     "",
     sent.length
-      ? `Provider counts are separate and not added together. Instruction text was sent for counting to ${sent.map(cell).join(" and ")}.`
-      : "Provider counts are separate and not added together. No instruction text was sent.",
+      ? `Provider counts are separate and not added together. At session start adds skill listings, in the byte estimate, to the provider's count of the files it keeps. Instruction text was sent for counting to ${sent.map(cell).join(" and ")}.`
+      : "Provider counts are separate and not added together. At session start adds skill listings, in the byte estimate, to the provider's count of the files it keeps. No instruction text was sent.",
     "",
   );
   return lines;
