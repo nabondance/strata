@@ -55,6 +55,14 @@ inputs:
       as limit-up-front-tokens. Off when empty.
     required: false
     default: ""
+  limit-measurement:
+    description: >-
+      What the session-start limits use: 'estimate', the byte estimate, or 'provider', each agent's
+      own count of the files it keeps. Codex is counted locally; Claude and Gemini need precise: 'true'
+      and a credential. A limit for an agent without its own count in the run, as on a pull request
+      from a fork, is not applied and adds a warning. The other limits always use the estimate.
+    required: false
+    default: estimate
   on-limit:
     description: >-
       What a limit that is passed does: 'fail' fails the step after writing the summary, 'warn' adds
@@ -83,7 +91,7 @@ outputs:
     description: Path of the Markdown delta, the same text as the job summary.
     value: ${{ steps.compare.outputs.summary-file }}
   json-file:
-    description: Path of the JSON delta (schema version 14), for later steps.
+    description: Path of the JSON delta (schema version 15), for later steps.
     value: ${{ steps.compare.outputs.json-file }}
   install:
     description: "'npm' when Strata came from the published npm package, which happens when the Action's source matches a release's; 'source' when the Action built it from its own source."
@@ -188,6 +196,7 @@ runs:
         STRATA_LIMIT_INCREASE: ${{ inputs.limit-increase }}
         STRATA_LIMIT_UP_FRONT_TOKENS: ${{ inputs.limit-up-front-tokens }}
         STRATA_LIMIT_UP_FRONT_INCREASE: ${{ inputs.limit-up-front-increase }}
+        STRATA_LIMIT_MEASUREMENT: ${{ inputs.limit-measurement }}
         STRATA_ON_LIMIT: ${{ inputs.on-limit }}
         STRATA_DIST: ${{ steps.install.outputs.dist }}
       run: |
@@ -319,6 +328,10 @@ runs:
         # With a limit set, Strata annotates each limit passed (as an error, or a warning under
         # on-limit: warn) and each it could not check, and validates on-limit itself.
         if [ "${#limits[@]}" -gt 0 ]; then args+=("${limits[@]}" --on-limit "$STRATA_ON_LIMIT" --limit-annotations); fi
+        # Strata checks the value, and that provider has a session-start limit to measure.
+        if [ -n "$STRATA_LIMIT_MEASUREMENT" ] && [ "$STRATA_LIMIT_MEASUREMENT" != estimate ]; then
+          args+=(--limit-measurement "$STRATA_LIMIT_MEASUREMENT")
+        fi
         # Status 3 means a limit was passed under on-limit: fail; the summary is written either way.
         status=0
         node "$STRATA_DIST/cli.js" "${args[@]}" || status=$?

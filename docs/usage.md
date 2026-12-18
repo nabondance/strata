@@ -138,7 +138,7 @@ Both commands can check token limits you choose. None is set by default, and Str
 | `--limit-up-front-tokens [agent=]<n>`   | What each agent keeps at session start (see [up-front context](decisions.md#up-front-context)) | `diff`, `analyze` |
 | `--limit-up-front-increase [agent=]<n>` | Its growth from base to head                                                                   | `diff`            |
 
-Limits use the byte estimate, never the provider counts (Codex's, or those from `--precise`); see [a budget in one agent's own tokens](#a-budget-in-one-agents-own-tokens). The percentage change is shown beside each increase, but it is never a limit.
+Limits use the byte estimate by default; `--limit-measurement provider` checks the session-start limits against each agent's own count instead (see [below](#limits-in-an-agents-own-count)). The percentage change is shown beside each increase, but it is never a limit.
 
 #### Limits for one agent
 
@@ -151,13 +151,26 @@ strata diff --base <base-commit> --head <head-commit> --limit-increase 500 --lim
 strata analyze --limit-up-front-tokens 8000 --format json --output report.json
 ```
 
-#### A budget in one agent's own tokens
+#### Limits in an agent's own count
 
-A limit uses the byte estimate, so a budget set in one model's tokens does not carry over as is. Markdown with code, tables, or non-English text can count well above its estimate, so a limit taken straight from such a budget lets files over it through.
+A budget is usually set in one model's tokens, and the byte estimate can be well below them: Markdown with code, tables, or non-English text can count well above its estimate, so a limit taken straight from such a budget lets files over it through. `--precise` alone does not change what a limit checks; its totals cover every file a provider reads, on demand as well as at session start. `--limit-measurement provider` checks `--limit-up-front-tokens` and `--limit-up-front-increase` against each agent's own count of the files it keeps at session start, plus its skill listings, which stay in the byte estimate because their text is never sent:
 
-`--precise` does not change the check. It adds each provider's totals beside the estimate, and those totals cover every file the provider reads, on demand as well as at session start, so they are not the figure a session-start limit checks.
+- Codex is counted locally on every run.
+- Claude and Gemini need `--precise` and a credential. Their instruction text is then sent to the provider's count endpoint, as described under [precise counts](#precise-counts).
+- Copilot and Cursor have no count of their own.
 
-To hold a budget in Claude's tokens, calibrate the limit on your default branch:
+```sh
+strata diff --base <base-commit> --head <head-commit> --precise \
+  --limit-up-front-tokens claude=9000 --limit-measurement provider
+```
+
+A limit for an agent without its own count in the run is not applied. The run prints a `Limit not applied:` line that says why, and the limit cannot fail the run. This happens for Claude without `--precise`, when a count falls back to the estimate (no credential, a pull request from a fork, which receives no secrets, or a file version that is not UTF-8 text), and when Claude imports a file another tool owns, which is not counted for Claude. An absolute limit needs the own count at the head only, an increase at both commits. `strata analyze` counts the whole history with one method, so a non-UTF-8 version anywhere in it makes that agent's count fall back there, even when `strata diff` can still count the two commits. `--limit-tokens` and `--limit-increase` always use the byte estimate, and `--dry-run`, which counts nothing, refuses `--limit-measurement provider`.
+
+`strata diff` shows each counted agent's own session-start figure in the `At session start` column of its provider table, with or without a limit.
+
+##### Calibrating the estimate instead
+
+To hold a budget in Claude's tokens without sending text on every run, calibrate an estimate limit once on your default branch:
 
 1. Run `strata analyze --precise` there and open the report's Claude tab.
 2. The **At session start** panel lists the files Claude keeps up front, with their estimate. The tracked-components table gives Claude's count for each.
@@ -171,7 +184,7 @@ The ratio depends on the kind of text, so measure it again when the instructions
 - A run with a limit passed exits with status 3. It still writes its output first, and exits before `--open` opens it.
 - `--on-limit warn` keeps the lines but exits with 0.
 - `--limit-annotations` also prints each line as a GitHub Actions annotation: an error for a limit passed (a warning under `--on-limit warn`), and a warning for a limit not applied.
-- `--precise --dry-run` checks limits too, since they use the local measurement it has already taken.
+- `--precise --dry-run` checks limits too, since they use the local measurement it has already taken (but not with `--limit-measurement provider`).
 - `strata diff` also puts a table of every limit and its result at the top of the Markdown, and in the JSON's `limits`.
 
 For pull requests, the opt-in [composite Action](pr-action.md) runs the same comparison and writes the delta to the job summary. It reads Git blobs without checking out either revision, and it posts no comment. To publish the full history report or a README image from CI, see [Running Strata in CI](ci.md).
@@ -349,4 +362,4 @@ The bundled interpretation skill explains schema version 22 and these rules, and
 - stored-text measurement methods, source-only files, skill bundles, and shareable aliases;
 - the limits of what JSON can establish.
 
-It also covers the `strata diff` JSON (schema version 14) and what its Markdown leaves out, reads the badge and SVG image, and maps each HTML report panel, including the configuration map, to the JSON it is drawn from.
+It also covers the `strata diff` JSON (schema version 15) and what its Markdown leaves out, reads the badge and SVG image, and maps each HTML report panel, including the configuration map, to the JSON it is drawn from.
