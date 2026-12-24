@@ -1,0 +1,8 @@
+# Strata
+
+> Strata shows how Git-tracked AI-agent configuration changed across a repository's Git history. npm package: `context-strata`.
+
+## Guide for AI agents
+
+- [strata-interpret skill](https://raw.githubusercontent.com/nabondance/strata/main/skills/strata-interpret/SKILL.md): read it before you interpret any Strata output.
+- [README](https://raw.githubusercontent.com/nabondance/strata/main/README.md): what Strata does, commands, and links to the rest of the docs.
