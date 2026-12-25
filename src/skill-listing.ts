@@ -15,14 +15,16 @@ export interface SkillListing {
   tokens: number | null;
 }
 
-/** Claude Code truncates the combined `description` and `when_to_use` at this many characters. */
+/** Claude Code cuts the combined `description` and `when_to_use` to this many UTF-16 units. */
 export const claudeDescriptionLimit = 1536;
+/** Claude Code cuts a first body line, listed for want of a `description`, to this many UTF-16 units. */
+const claudeBodyLineLimit = 100;
 
 interface Frontmatter {
   /** Top-level fields; a value that is not a scalar Strata reads maps to null. */
   fields: Map<string, string | null>;
-  /** Each field's source: the text after its key, and the lines that continue it. */
-  sources: Map<string, { first: string; rest: string[] }>;
+  /** Each field's source: its line, the text after its key there, and the lines that continue it. */
+  sources: Map<string, { line: string; first: string; rest: string[] }>;
   body: string;
 }
 
@@ -46,7 +48,7 @@ export function readFrontmatter(text: string): Frontmatter | null {
   if (end < 0) return null;
   const block = lines.slice(1, end);
   const fields = new Map<string, string | null>();
-  const sources = new Map<string, { first: string; rest: string[] }>();
+  const sources: Frontmatter["sources"] = new Map();
   for (let index = 0; index < block.length; ) {
     const line = block[index]!;
     if (!line.trim() || /^#/.test(line)) {
@@ -57,7 +59,7 @@ export function readFrontmatter(text: string): Frontmatter | null {
     if (!match || fields.has(match[1]!)) return null;
     let next = index + 1;
     while (next < block.length && continuation.test(block[next]!)) next += 1;
-    const source = { first: match[2]?.trimEnd() ?? "", rest: block.slice(index + 1, next) };
+    const source = { line, first: match[2]?.trimEnd() ?? "", rest: block.slice(index + 1, next) };
     fields.set(match[1]!, scalar(source.first, source.rest));
     sources.set(match[1]!, source);
     index = next;
@@ -177,18 +179,53 @@ function quoted(text: string): string | null {
   return null;
 }
 
+/** Cut a text over the limit so that it ends with the ellipsis and is exactly as long as the limit. */
+function cut(text: string, limit: number, ellipsis: string): string {
+  return text.length > limit ? text.slice(0, limit - ellipsis.length) + ellipsis : text;
+}
+
+/** The only declared names Claude Code shows beside the directory name: no spaces or other punctuation. */
+const claudeShownName = /^[\p{L}\p{M}\p{N}_.:-]{1,256}$/u;
+
+// Lines whose value YAML can reject but Claude Code then keeps as written: one with `: `, or in brackets.
+const colonLine = /^[A-Za-z_-]+:[ \t]+[\p{L}\p{N}].*: /u;
+const flowLine = /^[A-Za-z_-]+:[ \t]+[[{]/;
+
+/**
+ * The fields as Claude Code reads them. YAML rejects a plain value holding `: `, as in
+ * `description: Use when: asked`, but Claude Code then keeps such a one-line value as written. Other
+ * lines in the same frontmatter can still make it drop every field, so this applies only when each
+ * field is on one line, without a comment, and is a scalar Strata reads or a line of the kinds above.
+ */
+function claudeFields({ fields, sources }: Frontmatter): Map<string, string | null> {
+  const known = [...sources].every(
+    ([key, { line, first, rest }]) =>
+      !rest.some((next) => next.trim()) &&
+      !/^\?|[ \t]#/.test(first) &&
+      (fields.get(key) !== null || colonLine.test(line) || flowLine.test(line)),
+  );
+  if (!known) return fields;
+  return new Map(
+    [...fields].map(([key, value]) => {
+      const { line, first } = sources.get(key)!;
+      return [key, value === null && colonLine.test(line) ? first : value];
+    }),
+  );
+}
+
 /**
  * The text an agent lists for a skill before it is used: an empty string when the skill is left
- * out of the listing, or null when Strata cannot tell. Claude Code lists `name` (by default the
- * skill directory name) and `description` (by default the first non-empty body line) with
- * `when_to_use` appended, the two truncated together at 1,536 characters, and leaves out a skill
- * with `disable-model-invocation: true`. Codex, Cursor, and Gemini CLI require both `name` and `description`;
- * Cursor also leaves out a skill with `disable-model-invocation: true` until it is invoked by name.
+ * out of the listing, or null when Strata cannot tell. Claude Code lists the skill directory name,
+ * with a different `name` in brackets, and `description` (by default the first non-empty body line
+ * without its heading marks, or `Skill`) with `when_to_use` appended, the two cut together at 1,536
+ * characters, and leaves out a skill whose `disable-model-invocation` is true, yes, on, or 1. Codex,
+ * Cursor, and Gemini CLI require both `name` and `description`; Cursor also leaves out a skill with
+ * `disable-model-invocation: true` until it is invoked by name.
  */
 export function listingText(text: string, provider: Provider, directoryName: string): string | null {
   const frontmatter = readFrontmatter(text);
   if (!frontmatter) return null;
-  const { fields, body } = frontmatter;
+  const fields = provider === "claude" ? claudeFields(frontmatter) : frontmatter.fields;
   const field = (key: string) => fields.get(key)?.trim();
   if (provider !== "claude") {
     if (provider === "cursor") {
@@ -202,20 +239,19 @@ export function listingText(text: string, provider: Provider, directoryName: str
   for (const key of ["name", "description", "when_to_use", "disable-model-invocation"]) {
     if (fields.get(key) === null) return null;
   }
-  if (/^(?:true|True|TRUE)$/.test(field("disable-model-invocation") ?? "")) return "";
-  const name = field("name") || directoryName;
-  const description =
-    field("description") ||
-    body
-      .split("\n")
-      .map((line) => line.trim())
-      .find(Boolean) ||
-    "";
+  if (/^(?:true|yes|on|1)$/i.test(field("disable-model-invocation") ?? "")) return "";
+  const declared = fields.get("name") ?? "";
+  const name =
+    declared !== directoryName && claudeShownName.test(declared) ? `${directoryName} (${declared})` : directoryName;
+  const bodyLine = frontmatter.body
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean)
+    ?.replace(/^#+\s+/, "");
+  const description = field("description") || cut(bodyLine ?? "Skill", claudeBodyLineLimit, "...");
   const whenToUse = field("when_to_use");
-  const listed = Array.from(whenToUse ? (description ? `${description}\n${whenToUse}` : whenToUse) : description)
-    .slice(0, claudeDescriptionLimit)
-    .join("");
-  return listed ? `${name}\n${listed}` : name;
+  const listed = whenToUse ? `${description} - ${whenToUse}` : description;
+  return `${name}\n${cut(listed, claudeDescriptionLimit, "…")}`;
 }
 
 /** One manifest Strata cannot read must not stop the analysis, so any failure leaves it unresolved. */
