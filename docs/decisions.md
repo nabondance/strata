@@ -217,7 +217,7 @@ The second revision touched no recognized file, so it keeps only its `id` and `d
 
 ### Shareable reports
 
-`--shareable` produces schema version 23 with `privacy.mode: "shareable"`. It replaces these values with deterministic aliases local to that report, and does not embed the alias maps:
+`--shareable` produces schema version 24 with `privacy.mode: "shareable"`. It replaces these values with deterministic aliases local to that report, and does not embed the alias maps:
 
 - repository and branch names;
 - commit and first-parent IDs;
@@ -269,6 +269,7 @@ The default local report is unchanged. Shareable means reduced identifier exposu
 | 21      | `categoryTotals` and `firstParent` left out when they repeat the previous revision; import `target` kept for paths no file has; `symlinkTarget`; trailing punctuation dropped from import paths; shareable paths aliased per segment; `ignore` |
 | 22      | every revision total, and empty `changes`, left out when they repeat the previous revision; the last revision keeps every field                                                                                                                |
 | 23      | agent plugins: `plugins` and `pluginPackage`, and each tool's manifests and marketplace files as source-only settings                                                                                                                          |
+| 24      | `characters` on a Claude skill's `listing`                                                                                                                                                                                                     |
 
 #### Version 8: provider counts
 
@@ -492,6 +493,10 @@ Compression already removed most of the repetition, so a served report transfers
 
 Version 23 recognizes each tool's plugin manifests and marketplace files as source-only settings, labels them `pluginPackage`, and adds `plugins` to them and to Claude, Copilot, and Codex settings that name plugins; see [Agent plugins](#agent-plugins). Stored token totals do not change. A repository whose only Cursor or Copilot file is a plugin package or a `plugin.json` no longer counts as using that tool, which can remove that tool's view and session-start totals. `strata diff` schema version 16 adds `comparison.plugins` and `pluginPackagesLeftOut`.
 
+#### Version 24: Claude Code's listing budget
+
+Version 24 adds `characters` to the `listing` of a skill Claude Code lists: what the entry takes of [its listing budget](#claude-codes-listing-budget). Listing tokens and revision totals do not change. Claude Code's session-start figure falls for a repository whose skills do not fit, in every revision. `strata diff` schema version 17 adds `listingFullTokens`.
+
 ## MCP servers
 
 An MCP file's JSON is configuration, not prompt text. Its size says nothing about the tool definitions a server sends once it starts, and Strata never starts a server, so it does not measure those. What the file does state is which servers the project defines.
@@ -595,7 +600,7 @@ Totals always state how many unresolved manifests they leave out, so fixing a br
 - the agent's own wrapper around each entry;
 - the path Codex lists beside each skill;
 - Codex shortening descriptions to fit `skills.max_context_tokens`;
-- Claude Code dropping descriptions of its least-used skills when the whole listing exceeds its budget (1% of the context window by default, changed with `skillListingBudgetFraction` or `SLASH_COMMAND_TOOL_CHAR_BUDGET`);
+- Claude Code dropping descriptions to fit [its budget](#claude-codes-listing-budget), which only the session-start figure takes into account;
 - Claude Code's per-entry cap, changed with `skillListingMaxDescChars`;
 - Claude Code writing `<` and `>` as `&lt;` and `&gt;`;
 - `skillOverrides`, and a denied `Skill` tool, in tracked settings;
@@ -604,6 +609,18 @@ Totals always state how many unresolved manifests they leave out, so fixing a br
 - user or plugin skills.
 
 `--precise` does not send listing text anywhere. Listings use the report's measurement, the byte estimate by default. In an HTML view that shows a provider's own counts, manifest tokens change but listings do not, so the view names the listings' measurement and says the two are not comparable. No listing text is stored in the report.
+
+### Claude Code's listing budget
+
+Claude Code lists skills in [1% of the context window](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short). When they do not fit, it keeps every name and drops whole descriptions, starting with the skills used least. A repository with hundreds of skills would otherwise seem to cost several times what a session loads. So `upFrontContext` caps Claude Code's `listingTokens` and gives the full sum as `listingFullTokens`; the listings and their totals stay whole.
+
+- **The budget is 30,000 characters**, what Claude Code 2.1.358 uses with a model that has a 1M-token context window. It counts UTF-16 units of the whole entry, with its markup and with `<` and `>` escaped, which `listing.characters` stores. With a 200K window the budget is 8,000 characters or less, most of it taken by Claude Code's own skills, so a session then lists far less than Strata counts.
+- **Repository skills get 23,700 of them.** Claude Code's own skills take about 6,300 and nearly all keep their description. That share was measured in one version, and personal and plugin skills or commands take from the same budget.
+- **Strata does not pick the skills that lose their description**, because that depends on each person's use. It counts the share of the text that fits. This also gives a shareable report the same figure, although its aliases change the order of the skills.
+- With more than about a thousand skills, the names alone can pass the budget. Claude Code still lists them all, so Strata then counts too little.
+- `skillListingBudgetFraction` and `SLASH_COMMAND_TOOL_CHAR_BUDGET` change the budget, and Strata does not read them.
+
+Only Claude Code's figure is capped. Codex also shortens its list, by a rule Strata does not model.
 
 ### Where listings appear
 
@@ -970,7 +987,7 @@ The badge is a stored-configuration figure like every other Strata total, not lo
 
 `strata diff` compares two supplied commits, each any revision Git resolves to a commit (`git rev-parse --verify --end-of-options <rev>^{commit}`, which is read-only), by reading their tracked Git trees directly. Its output names both by full commit ID. It does not check out revisions or write into the target repository. It uses the same path classification, instructional-text boundary, and measurement as the history report.
 
-Its JSON has its own schema version, currently 16. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
+Its JSON has its own schema version, currently 17. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
 
 | Version | Adds                                                                                                                                                                                                                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -986,6 +1003,7 @@ Its JSON has its own schema version, currently 16. Compared components carry the
 | 14      | Claude imports read without trailing punctuation and followed through symlinks in each tree, as in history version 21, so more imported files can be compared and totals can be larger than under version 13. `ignore` when `--ignore` is given, with both trees leaving out the paths it matches; the Markdown adds a line naming the patterns.        |
 | 15      | `beforeUpFrontTokens` and `afterUpFrontTokens` on `providerTotals`: each counted provider's own count of what it keeps at session start; the Markdown provider table adds an `At session start` column. `measurement`, `uncounted`, and the `no-count` result on `limits`, for `--limit-measurement provider`.                                          |
 | 16      | `comparison.plugins` when either commit [names a plugin](#agent-plugins) or has a file whose plugins could not be read: the references at both, the files that could not be read, and those added, removed, or changed. Top-level `pluginPackagesLeftOut` on a partial clone whose plugin manifests and marketplace files were not read.                |
+| 17      | `listingFullTokens` in each side of `upFront`: skill listings before Claude Code cuts them to [its budget](#claude-codes-listing-budget), which `listingTokens` and `tokens` now follow. `characters` on Claude listings.                                                                                                                               |
 
 `strata diff` resolves each commit's Gemini settings to decide which context files Gemini reads, for its up-front totals and, with `--precise`, its provider totals.
 

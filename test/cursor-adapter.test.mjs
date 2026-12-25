@@ -92,7 +92,7 @@ test("recognizes Cursor configuration, and has Cursor read other tools' files on
       }),
     });
     assertLineAgesMatchTrees(repo, report);
-    assert.equal(report.schemaVersion, 23);
+    assert.equal(report.schemaVersion, 24);
     const revisions = expandRevisions(report);
     const labels = (revision) =>
       Object.fromEntries(
@@ -171,6 +171,7 @@ test("recognizes Cursor configuration, and has Cursor read other tools' files on
     assert.deepEqual(listing(".claude/skills/review/SKILL.md"), {
       status: "listed",
       tokens: Math.ceil(Buffer.byteLength("review\nReview the change.") / 4),
+      characters: "- review: Review the change.\n".length,
     });
     assert.deepEqual(
       revisions[1].skillGroups.map(({ root, provider, resourceCount }) => [root, provider, resourceCount]),
@@ -222,7 +223,7 @@ test("recognizes Cursor configuration, and has Cursor read other tools' files on
 
     // `strata diff` uses the same labels; a .claude/skills change stays in Claude's row.
     const delta = compareGitCommits(repo, added, migrated);
-    assert.equal(delta.schemaVersion, 16);
+    assert.equal(delta.schemaVersion, 17);
     const legacyDelta = delta.comparison.components.find((component) => component.path === ".cursorrules");
     assert.deepEqual([legacyDelta.kind, legacyDelta.category, legacyDelta.legacy], ["removed", "rules", true]);
     const skillDelta = delta.comparison.components.find((c) => c.path === ".claude/skills/review/SKILL.md");

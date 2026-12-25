@@ -674,7 +674,14 @@ function upFrontNote(entries: readonly UpFrontContext[]): string | null {
     `At session start: ${entries.map((entry) => `${sessionProviderNames[entry.provider]} ${entry.tokens} tokens (${entry.onDemandTokens} more when needed${skippedNote(entry)})`).join(", ")}.` +
     (unresolved
       ? ` ${unresolved} rule${unresolved === 1 ? "" : "s"} Strata could not read ${unresolved === 1 ? "is" : "are"} counted as when needed.`
-      : "")
+      : "") +
+    entries
+      .filter((entry) => entry.listingTokens < entry.listingFullTokens)
+      .map(
+        (entry) =>
+          ` ${sessionProviderNames[entry.provider]} drops skill descriptions to fit its listing budget: about ${entry.listingTokens} of ${entry.listingFullTokens} tokens are counted.`,
+      )
+      .join("")
   );
 }
 

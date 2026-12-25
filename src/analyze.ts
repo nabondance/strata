@@ -500,7 +500,7 @@ export async function analyzeRepository(repoPath: string, options: AnalysisOptio
 
   const shallow = shallowRepository && startsAtShallowBoundary(root, revisions[0]?.id);
   return {
-    schemaVersion: 23,
+    schemaVersion: 24,
     repository: basename(root),
     branch,
     ...(packagesUnread ? { pluginPackagesLeftOut: true as const } : {}),

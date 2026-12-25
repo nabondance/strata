@@ -221,7 +221,7 @@ export interface Submodule {
 }
 
 export interface Report {
-  schemaVersion: 23;
+  schemaVersion: 24;
   repository: string;
   branch: string;
   /** Set on a partial clone with files that may be plugin manifests or marketplaces, which Strata did not read. */
