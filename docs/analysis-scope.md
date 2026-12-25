@@ -89,7 +89,7 @@ Other path rules:
 - Projects also keep their own notes and reports in `.cursor/`, so Markdown elsewhere under it, such as `.cursor/docs/` or `.cursor/NOTES.md`, is not inventoried.
 - Tracked skill references, scripts, and assets of any extension are grouped with their skill directory as source-only resources. A directory that holds only resources, with no `SKILL.md`, is not treated as a valid skill.
 - Files outside these conventions are not assumed to be agent configuration.
-- Git symlinks are skipped. The exception is a symlink that a Claude `@path` import names: the link is still not inventoried, but the import reaches the file it leads to; see [How an import path resolves](#how-an-import-path-resolves).
+- Git symlinks are skipped. The exception is a symlink that a Claude `@path` import names: the link is still not inventoried, but the import reaches the file it leads to; see [How an import path resolves](#how-an-import-path-resolves). So where a root `CLAUDE.md` is a link to `AGENTS.md` and a regular `.claude/CLAUDE.md` or `CLAUDE.local.md` sits beside it, Claude Code loads the `AGENTS.md` text through the link, while Strata counts it as skipped.
 - These path labels identify candidate files. They do not claim that a file was loaded at runtime.
 - Recognition is deliberately conservative: structured Codex and Gemini command and configuration files stay source-only, rather than counting their full source as prompt text.
 
@@ -236,7 +236,7 @@ Claude Code expands `@path` imports in the instruction files it loads. The file 
 
 - A relative path resolves against the directory of the file that holds the import.
 - A home-directory (`~/`) path, an absolute path, or a relative path that climbs above the repository root points outside the repository and is `external`.
-- Paths are matched exactly, so a case-insensitive file system that loads `@agents.md` as `AGENTS.md` is not modeled.
+- Paths are matched exactly, here and in the path rules above, so a case-insensitive file system, such as the macOS default, that loads `@agents.md` as `AGENTS.md`, `claude.md` as `CLAUDE.md`, or `skill.md` as `SKILL.md` is not modeled.
 - An import of a Git symlink reaches the file the link leads to, as Claude Code reads it. The link's text resolves against the link's directory, and a chain of links is followed for up to four links. A link that points outside the repository, or a chain that is longer or ends at no file, leaves the import `missing`.
   - In history analysis, a link is followed only when every version of it in the analyzed history points to the same place. The import then reaches that file at each revision where the path it names is a symlink. So an import of a file later replaced by a link to its new place resolves before and after the change. Before the link exists, or after it is deleted, the import is `missing` and the linked file is not added. The one approximation: if the linked file is in that revision's inventory anyway, because a path rule recognizes it or another import reaches it, the import is shown as resolved through the link; the totals do not change.
   - `strata diff` follows the links in each of its two trees as they are there.
@@ -252,11 +252,13 @@ Strata reads an import where Claude Code reads one:
 - Imports inside frontmatter, fenced code blocks, code spans, HTML blocks, and HTML comments are skipped.
   - An HTML block starts at a line that begins with a block tag such as `<details>`, or at a line outside a paragraph that holds only a tag, such as `<important>`. It runs to the next blank line, so a blank line after the opening tag lets the import below it be read. A block that starts with `<pre>`, `<script>`, `<style>`, or `<textarea>` runs to the closing tag instead.
   - An HTML comment that starts a line is a block that runs to its `-->`, or to the end of the file. The rest of the closing line is read as plain text. A comment inside a paragraph is inline, and a `<!--` that its paragraph never closes is literal text.
-- Strata reads Markdown structure only that far: an indented code block is read as text, and an `@` directly after the markup that opens emphasis or a link is not an import.
+  - Inside a list item, Claude Code 2.1.358 does read an import from a code span or an inline comment when a space follows the path, as in ``- `see @a.md now` ``. Strata skips it.
+- Strata reads Markdown structure only that far: an indented code block is read as text, and an `@` directly after an HTML tag, or after the markup that opens emphasis or a link, is not an import, although Claude Code reads one there.
+- A file that is not valid UTF-8 has no imports in Strata, although Claude Code reads them.
 
 ### Depth limit and unresolved imports
 
-- Expansion follows the shortest chain to each file.
+- Expansion follows the shortest chain to each file. Claude Code goes depth first, in source order, and opens each file once. So when it first meets a file at the fourth hop, it leaves out that file's imports even if a later import reaches the file sooner, while Strata counts them.
 - A file four hops from a starting file is loaded, but its own imports, external ones included, are `depth-limit`. An external one keeps its `external` flag, so the HTML report and the command line still say it points outside the repository.
 - An import of a path where the revision has no tracked regular file is `missing`, unless it is a symlink Strata follows to a file. An import of a submodule or a directory is `missing` too.
 - A `missing` import written as a path, with a `/` or ending with `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.toml`, `.mdc`, or `.rules`, keeps the path it names, even when no file ever had it. An npm scope such as `@mastra/server` reads as an import, so the report lists it as `missing` with a path such as `packages/server/mastra/server`, which shows it is a package name rather than a broken file reference. A bare word that no file has, such as `@alice`, is listed as `missing` without its text.
