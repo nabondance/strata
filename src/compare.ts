@@ -93,7 +93,8 @@ export interface PluginStateChange {
  * The plugin references tracked files hold at each side. A reference is a file and a name, so the
  * same plugin defined in one file and enabled in another is two. `beforeUnresolved` and
  * `afterUnresolved` count files whose plugins could not be read. A file unreadable at either side
- * is left out of the counts and lists at both, since it may still name the plugins it named.
+ * is left out of the counts and lists at both, since it may still name the plugins it named, and so
+ * is a Codex overlay beside a root manifest unreadable at either side.
  */
 export interface PluginComparison {
   beforePlugins: number;
@@ -231,16 +232,22 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
   const pluginsAt = (revision: ComparedRevision) => {
     const refs = new Map<string, PluginComparisonRef>();
     const unreadable = new Set<string>();
+    const shadowed = new Set<string>();
     // A Codex overlay beside a root manifest adds settings; that manifest is the plugin's identity.
     const overlay = ".codex-plugin/plugin.json";
-    const manifests = new Set(
+    const manifests = new Map(
       revision.components
         .filter((component) => component.pluginPackage && component.plugins && component.readers?.includes("codex"))
-        .map(({ path }) => path),
+        .map(({ path, plugins }) => [path, plugins!.status]),
     );
     for (const component of revision.components) {
       if (!component.plugins) continue;
-      if (component.path.endsWith(overlay) && manifests.has(`${component.path.slice(0, -overlay.length)}plugin.json`)) {
+      const root = component.path.endsWith(overlay)
+        ? manifests.get(`${component.path.slice(0, -overlay.length)}plugin.json`)
+        : undefined;
+      if (root) {
+        // While the root manifest cannot be read, neither can which plugin the pair defines.
+        if (root === "unresolved") shadowed.add(component.path);
         continue;
       }
       if (component.plugins.status === "unresolved") {
@@ -259,14 +266,15 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
         });
       }
     }
-    return { refs, unreadable };
+    return { refs, unreadable, shadowed };
   };
   const pluginsBefore = pluginsAt(baseline);
   const pluginsAfter = pluginsAt(target);
+  const leftOut = new Set(
+    [pluginsBefore, pluginsAfter].flatMap(({ unreadable, shadowed }) => [...unreadable, ...shadowed]),
+  );
   const comparable = (refs: Map<string, PluginComparisonRef>) =>
-    new Map(
-      [...refs].filter(([, ref]) => !pluginsBefore.unreadable.has(ref.path) && !pluginsAfter.unreadable.has(ref.path)),
-    );
+    new Map([...refs].filter(([, ref]) => !leftOut.has(ref.path)));
   const refsBefore = comparable(pluginsBefore.refs);
   const refsAfter = comparable(pluginsAfter.refs);
   const byPlugin = (a: { name: string; path: string }, b: { name: string; path: string }) =>

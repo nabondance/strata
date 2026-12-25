@@ -410,6 +410,35 @@ test("keeps packages exact through imports, renames, partial clones, and tool de
   assert.deepEqual([overlayDelta.removed.length, overlayDelta.afterUnresolved], [0, 1]);
   assert.equal(overlayDelta.afterPlugins, 1);
 
+  // Beside a root manifest that cannot be read, the overlay's plugin is neither removed nor, once the
+  // root is gone, added.
+  const damagedRoot = syntheticRepo("strata-plugins-damaged-root-");
+  t.after(damagedRoot.cleanup);
+  damagedRoot.put(".codex-plugin/plugin.json", '{"name":"x"}\n');
+  const overlayAlone = damagedRoot.commit("A Codex plugin");
+  damagedRoot.put("plugin.json", manifest("x").slice(0, -1));
+  const damagedAt = damagedRoot.commit("A root manifest without its closing brace");
+  for (const [from, to, unresolved] of [
+    [overlayAlone, damagedAt, [0, 1]],
+    [damagedAt, overlayAlone, [1, 0]],
+  ]) {
+    const { added, removed, deltaPlugins, beforeUnresolved, afterUnresolved } = compareGitCommits(
+      damagedRoot.repo,
+      from,
+      to,
+    ).comparison.plugins;
+    assert.deepEqual([added, removed, deltaPlugins], [[], [], 0]);
+    assert.deepEqual([beforeUnresolved, afterUnresolved], unresolved);
+  }
+  // A root manifest that can be read still takes over the plugin's identity.
+  damagedRoot.put("plugin.json", manifest("x"));
+  const repaired = compareGitCommits(damagedRoot.repo, overlayAlone, damagedRoot.commit("Repair it")).comparison
+    .plugins;
+  assert.deepEqual(
+    [repaired.added.map(({ path }) => path), repaired.removed.map(({ path }) => path)],
+    [["plugin.json"], [".codex-plugin/plugin.json"]],
+  );
+
   // An unrelated plugin.json beside a Codex overlay is not its root manifest.
   const besideOverlay = syntheticRepo("strata-plugins-beside-overlay-");
   t.after(besideOverlay.cleanup);
