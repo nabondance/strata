@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
@@ -9,7 +19,8 @@ import { getEncoding } from "js-tiktoken";
 import { analyzeRepository } from "../dist/analyze.js";
 import { fileCountCache } from "../dist/count-cache.js";
 import { expandRevisions } from "../dist/expand.js";
-import { compareGitCommitsWithProviders, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { checkLimits, limitAnnotations, limitLines, limitMessages, limitResult } from "../dist/limits.js";
+import { compareGitCommitsWithProviders, limitFigures, renderPullRequestDelta } from "../dist/pr-delta.js";
 import { defaultModels, installHints, resolvePrecisePlan } from "../dist/precise.js";
 import { redactReport } from "../dist/privacy.js";
 import { countRemoteText } from "../dist/provider-count.js";
@@ -752,7 +763,7 @@ test("strata diff --precise adds each provider's totals at both commits", async 
     const delta = await compareGitCommitsWithProviders(repo, base, head, {
       providerPlan: resolvePrecisePlan({ env: noKeys, run: signedIn, fetchImpl }),
     });
-    assert.equal(delta.schemaVersion, 14);
+    assert.equal(delta.schemaVersion, 15);
     const codexTokens = getEncoding("o200k_base").encode("Shared instructions.\n").length;
     assert.deepEqual(
       delta.providerTotals.map(({ provider, beforeTokens, afterTokens, deltaTokens }) => [
@@ -774,6 +785,293 @@ test("strata diff --precise adds each provider's totals at both commits", async 
     assert.match(markdown, /Instruction text was sent for counting to api\.anthropic\.com\./);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("--limit-measurement provider checks session-start limits against each agent's own count", async () => {
+  // Claude counts each file as 5; its skill listing, "x\nDoes x.", stays in the estimate: 3 tokens.
+  const repo = fixture({
+    "CLAUDE.md": "Claude only.\n",
+    ".claude/skills/x/SKILL.md": "---\nname: x\ndescription: Does x.\n---\nBody.\n",
+  });
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "AGENTS.md"), "Shared instructions.\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "Add AGENTS.md");
+    const head = git("rev-parse", "HEAD");
+    const { fetchImpl } = countServer();
+    const delta = await compareGitCommitsWithProviders(repo, base, head, {
+      providerPlan: resolvePrecisePlan({ env: noKeys, run: signedIn, fetchImpl }),
+    });
+    const codexTokens = getEncoding("o200k_base").encode("Shared instructions.\n").length;
+    // Claude skips AGENTS.md beside CLAUDE.md, so its session start is unchanged.
+    assert.deepEqual(
+      delta.providerTotals.map(({ provider, beforeUpFrontTokens, afterUpFrontTokens }) => [
+        provider,
+        beforeUpFrontTokens,
+        afterUpFrontTokens,
+      ]),
+      [
+        ["claude", 8, 8],
+        ["codex", 0, codexTokens],
+      ],
+    );
+    const claudeEstimate = delta.upFront.find((entry) => entry.provider === "claude").after.tokens;
+    assert.equal(claudeEstimate, 7);
+    const limits = [
+      { name: "limit-up-front-tokens", agent: "claude", value: 7 },
+      { name: "limit-up-front-tokens", agent: "codex", value: codexTokens },
+      { name: "limit-tokens", agent: null, value: 100000 },
+    ];
+    const estimated = checkLimits(limits, limitFigures(delta));
+    assert.deepEqual(
+      estimated.map(({ agent, result, measurement }) => [agent, result, measurement]),
+      [
+        [null, "within", undefined],
+        ["claude", "within", undefined],
+        // The estimate puts Codex's AGENTS.md at 6 tokens; its own count is lower.
+        ["codex", "over", undefined],
+      ],
+    );
+    const own = checkLimits(limits, limitFigures(delta, "provider"));
+    assert.deepEqual(
+      own.map(({ agent, after, result, measurement }) => [agent, after, result, measurement]),
+      [
+        [null, delta.comparison.afterTokens, "within", undefined],
+        ["claude", 8, "over", "provider"],
+        ["codex", codexTokens, "within", "provider"],
+      ],
+    );
+    const markdown = renderPullRequestDelta({ ...delta, limits: own });
+    assert.match(markdown, /Session-start limits marked own count use the agent's own count of the files it keeps/);
+    assert.match(markdown, /\| Claude \| [^\n]* \| 8 → 8 \(0\) \|/);
+    assert.match(markdown, /At session start adds skill listings, in the byte estimate/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("an absolute session-start limit needs only the head's own count, an increase both", async () => {
+  // At the base, Claude imports GEMINI.md, which Gemini owns and so is not counted for Claude.
+  const repo = fixture({ "CLAUDE.md": "Claude only.\n@GEMINI.md\n", "GEMINI.md": "Gemini instructions.\n" });
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "CLAUDE.md"), "Claude only.\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "Drop the import");
+    const head = git("rev-parse", "HEAD");
+    const { fetchImpl } = countServer();
+    const delta = await compareGitCommitsWithProviders(repo, base, head, {
+      providerPlan: resolvePrecisePlan({ env: noKeys, run: signedIn, fetchImpl }),
+    });
+    const claude = delta.providerTotals.find(({ provider }) => provider === "claude");
+    assert.equal(claude.beforeUpFrontTokens, undefined);
+    assert.equal(claude.afterUpFrontTokens, 5);
+    assert.match(renderPullRequestDelta(delta), /\| Claude \| [^\n]* \| — → 5 \|/);
+    const checks = checkLimits(
+      [
+        { name: "limit-up-front-tokens", agent: "claude", value: 4 },
+        { name: "limit-up-front-increase", agent: "claude", value: 100 },
+      ],
+      limitFigures(delta, "provider"),
+    );
+    assert.deepEqual(
+      checks.map(({ name, before, after, result, uncounted }) => [name, before, after, result, uncounted]),
+      [
+        ["limit-up-front-tokens", null, 5, "over", undefined],
+        ["limit-up-front-increase", null, null, "no-count", "partial"],
+      ],
+    );
+    assert.match(limitMessages(checks)[1], /a file it keeps at session start has no count of its own\.$/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a session-start limit without the agent's own count is not applied", async () => {
+  const repo = fixture({ "CLAUDE.md": "Claude only.\n", "AGENTS.md": "Shared instructions.\n" });
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, ".github/copilot-instructions.md"), "Copilot.\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "Add Copilot");
+    const head = git("rev-parse", "HEAD");
+    // No account and no key: Claude falls back to the estimate, and nothing is sent.
+    const { requests, fetchImpl } = countServer();
+    const delta = await compareGitCommitsWithProviders(repo, base, head, {
+      providerPlan: resolvePrecisePlan({ env: noKeys, run: cliStub({}), fetchImpl }),
+    });
+    assert.equal(requests.length, 0);
+    assert.equal(delta.providerTotals.find(({ provider }) => provider === "claude").afterUpFrontTokens, undefined);
+    const figures = limitFigures(delta, "provider");
+    const checks = checkLimits([{ name: "limit-up-front-tokens", agent: null, value: 1 }], figures);
+    assert.deepEqual(
+      checks.map(({ agent, result, uncounted }) => [agent, result, uncounted]),
+      [
+        ["claude", "no-count", "estimate"],
+        ["codex", "over", undefined],
+        ["copilot", "no-count", "none"],
+      ],
+    );
+    assert.equal(limitResult(checks), "over");
+    const unchecked = checks.filter(({ result }) => result === "no-count");
+    assert.deepEqual(limitMessages(unchecked, delta.providerMeasurements), [
+      "Limit not applied: --limit-up-front-tokens 1 not applied to Claude Code: --limit-measurement provider needs Claude Code's own count, and its own count fell back to the byte estimate in this run: no signed-in Anthropic account: run `ant auth login`; ANTHROPIC_API_KEY is not set.",
+      "Limit not applied: --limit-up-front-tokens 1 not applied to Copilot: --limit-measurement provider needs Copilot's own count, and Strata has no count of its own for it.",
+    ]);
+    assert.match(
+      limitLines(checks)[0],
+      /Over 1 of 3 limits set for this run; 2 not applied without an agent's own count\./,
+    );
+    // With only the agent that has no count, no limit was checked, so the step passes.
+    // Once its file is removed, Copilot keeps nothing at the head, so it is checked as zero.
+    const reversed = await compareGitCommitsWithProviders(repo, head, base, {
+      providerPlan: resolvePrecisePlan({ env: noKeys, run: cliStub({}), fetchImpl }),
+    });
+    const removed = checkLimits(
+      [
+        { name: "limit-up-front-tokens", agent: "copilot", value: 1 },
+        { name: "limit-up-front-increase", agent: "copilot", value: 1 },
+      ],
+      limitFigures(reversed, "provider"),
+    );
+    assert.deepEqual(
+      removed.map(({ name, after, result, measurement }) => [name, after, result, measurement]),
+      [
+        ["limit-up-front-tokens", 0, "within", undefined],
+        ["limit-up-front-increase", 0, "within", undefined],
+      ],
+    );
+    const claudeOnly = checkLimits([{ name: "limit-up-front-tokens", agent: "claude", value: 1 }], figures);
+    assert.equal(limitResult(claudeOnly), "none");
+    assert.match(limitLines(claudeOnly)[0], /^The 1 limit set for this run was not applied\.$/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("an empty file needs no count, so it never switches a session-start limit off", async () => {
+  // Claude imports GEMINI.md, which another tool owns; it is also all Gemini keeps.
+  const repo = fixture({ "CLAUDE.md": "Hi.\n", "GEMINI.md": "" });
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "CLAUDE.md"), "Claude instructions.\n@GEMINI.md\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "Import an empty file");
+    const head = git("rev-parse", "HEAD");
+    const { fetchImpl } = countServer();
+    // Claude has a key and Gemini has no credential.
+    const delta = await compareGitCommitsWithProviders(repo, base, head, {
+      providerPlan: resolvePrecisePlan({
+        env: { ...noKeys, ANTHROPIC_API_KEY: "anthropic-test-key" },
+        run: cliStub({}),
+        fetchImpl,
+      }),
+    });
+    const claude = delta.providerTotals.find(({ provider }) => provider === "claude");
+    assert.deepEqual([claude.beforeUpFrontTokens, claude.afterUpFrontTokens], [5, 5]);
+    const checks = checkLimits(
+      [
+        { name: "limit-up-front-tokens", agent: null, value: 4 },
+        { name: "limit-up-front-increase", agent: null, value: 4 },
+      ],
+      limitFigures(delta, "provider"),
+    );
+    assert.deepEqual(
+      checks.map(({ name, agent, before, after, result, measurement }) => [
+        name,
+        agent,
+        before,
+        after,
+        result,
+        measurement,
+      ]),
+      [
+        ["limit-up-front-tokens", "claude", 5, 5, "over", "provider"],
+        ["limit-up-front-tokens", "gemini", 0, 0, "within", undefined],
+        ["limit-up-front-increase", "claude", 5, 5, "within", "provider"],
+        ["limit-up-front-increase", "gemini", 0, 0, "within", undefined],
+      ],
+    );
+    // `strata analyze` checks the last revision the same way, here without any provider count.
+    writeFileSync(join(repo, "CLAUDE.md"), "");
+    git("commit", "-q", "-a", "-m", "Empty it");
+    const analyzed = spawnSync(
+      process.execPath,
+      [
+        ...[cliPath, "analyze", repo, "--format", "json", "--output", join(repo, ".git", "report.json")],
+        ...["--limit-up-front-tokens", "4", "--limit-measurement", "provider"],
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.match(analyzed.stdout, /^Within all 2 limits set for this run\.$/m);
+    assert.doesNotMatch(analyzed.stderr, /Limit not applied/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a limit switched off by a failed count says why, without a credential, path, or file text", async () => {
+  const text = "Private instructions about project Zephyr.\n";
+  const repo = fixture({ "CLAUDE.md": text });
+  const moved = `${repo}-moved`;
+  try {
+    const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const key = "anthropic-test-key";
+    const reasonWith = async (fetchImpl, run = cliStub({})) => {
+      const delta = await compareGitCommitsWithProviders(repo, head, head, {
+        providerPlan: resolvePrecisePlan({ env: { ...noKeys, ANTHROPIC_API_KEY: key }, run, fetchImpl }),
+      });
+      const checks = checkLimits(
+        [{ name: "limit-up-front-tokens", agent: "claude", value: 1 }],
+        limitFigures(delta, "provider"),
+      );
+      assert.deepEqual(
+        checks.map(({ result, uncounted }) => [result, uncounted]),
+        [["no-count", "estimate"]],
+      );
+      const [message] = limitMessages(checks, delta.providerMeasurements);
+      const [annotation] = limitAnnotations(checks, "error", delta.providerMeasurements);
+      const reason = message.split("fell back to the byte estimate in this run: ")[1];
+      assert.ok(annotation.startsWith("::warning title=Strata context limit not applied::"));
+      assert.ok(annotation.endsWith(reason), annotation);
+      const recorded = JSON.stringify(delta.providerMeasurements);
+      for (const secret of [key, "Zephyr", "CLAUDE.md", repo, head]) {
+        assert.ok(!message.includes(secret) && !recorded.includes(secret), secret);
+      }
+      return reason;
+    };
+    // The endpoint's error code is kept, but not its message, which could repeat what was sent.
+    const rejected = async (_url, init) =>
+      new Response(
+        JSON.stringify({ error: { type: "authentication_error", message: `bad key ${key}: ${init.body}` } }),
+        { status: 401 },
+      );
+    assert.equal(
+      await reasonWith(rejected, () => "missing"),
+      "the Anthropic CLI (`ant`) is not installed; ANTHROPIC_API_KEY failed: claude token count request failed with HTTP 401 (authentication_error: the credential was rejected).",
+    );
+    // Git's own message names the repository's path, so it is not repeated either.
+    const { fetchImpl } = countServer();
+    const vanishing = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      renameSync(repo, moved);
+      return response;
+    };
+    assert.equal(
+      await reasonWith(vanishing),
+      "no signed-in Anthropic account: run `ant auth login`; ANTHROPIC_API_KEY failed: a file version could not be read or counted.",
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(moved, { recursive: true, force: true });
   }
 });
 

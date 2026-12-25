@@ -19,11 +19,17 @@ import {
   keepsUpFront,
   type Limit,
   type LimitCheck,
+  type LimitFigure,
+  type LimitMeasurement,
   type LimitName,
   limitAnnotations,
+  limitMeasurements,
   limitMessages,
   limitSummary,
+  ownUpFrontTokens,
   parseLimits,
+  type RunMeasurement,
+  type UncountedReason,
 } from "./limits.js";
 import type { Component, Report, Submodule } from "./model.js";
 import {
@@ -40,6 +46,7 @@ import { renderHtml } from "./report.js";
 import { renderSvg } from "./svg.js";
 import {
   hasUpFront,
+  type SessionProvider,
   sessionProviderNames,
   sessionProviders,
   type UpFrontContext,
@@ -100,11 +107,16 @@ const limitsHelp = {
       --limit-up-front-tokens [agent=]<n>  What each agent keeps at session start; repeat
                                            with ${agentPrefix}
                                            for one agent
+      --limit-measurement <estimate|provider>
+                                           What session-start limits use: the byte
+                                           estimate (default), or each agent's own count
+                                           (Codex's, Claude's and Gemini's with --precise);
+                                           an agent without one is not checked
       --on-limit <fail|warn>               fail (default) exits with status ${overLimitStatus} once the
                                            report is written; warn only reports
       --limit-annotations                  Also print each limit passed or not applied as a
                                            GitHub Actions annotation`,
-  diff: `Limits (in tokens; off unless set; checked at the head, on the estimate, never provider counts):
+  diff: `Limits (in tokens; off unless set; checked at the head):
       --limit-tokens <n>                   Stored instructional text
       --limit-increase <n>                 Growth of stored instructional text from base to head
       --limit-up-front-tokens [agent=]<n>  What each agent keeps at session start; repeat
@@ -112,6 +124,11 @@ const limitsHelp = {
                                            for one agent
       --limit-up-front-increase [agent=]<n>
                                            Growth of what each agent keeps at session start
+      --limit-measurement <estimate|provider>
+                                           What session-start limits use: the byte
+                                           estimate (default), or each agent's own count
+                                           (Codex's, Claude's and Gemini's with --precise);
+                                           an agent without one is not checked
       --on-limit <fail|warn>               fail (default) exits with status ${overLimitStatus} once the
                                            delta is written; warn only reports
       --limit-annotations                  Also print each limit passed or not applied as a
@@ -356,6 +373,7 @@ function preciseArguments(values: {
 const limitOptions = {
   "limit-tokens": { type: "string", multiple: true },
   "limit-up-front-tokens": { type: "string", multiple: true },
+  "limit-measurement": { type: "string" },
   "on-limit": { type: "string" },
   "limit-annotations": { type: "boolean" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
@@ -383,12 +401,14 @@ const increaseLimitOptions = {
 /** The limits set on the command line, whether passing one fails the run, and whether to annotate. */
 interface LimitArguments {
   limits: Limit[];
+  measurement: LimitMeasurement;
   fail: boolean;
   annotations: boolean;
 }
 
 function limitArguments(
   values: Partial<Record<LimitName, string[] | undefined>> & {
+    "limit-measurement"?: string | undefined;
     "on-limit"?: string | undefined;
     "limit-annotations"?: boolean | undefined;
   },
@@ -404,17 +424,28 @@ function limitArguments(
     throw new UsageError("--on-limit requires a limit such as --limit-tokens");
   if (values["limit-annotations"] && !limits.length)
     throw new UsageError("--limit-annotations requires a limit such as --limit-tokens");
-  return { limits, fail: onLimit === "fail", annotations: values["limit-annotations"] ?? false };
+  const measurement = choice("--limit-measurement", values["limit-measurement"], limitMeasurements, "estimate");
+  if (
+    measurement === "provider" &&
+    !limits.some(({ name }) => name === "limit-up-front-tokens" || name === "limit-up-front-increase")
+  )
+    throw new UsageError("--limit-measurement provider requires a session-start limit such as --limit-up-front-tokens");
+  return { limits, measurement, fail: onLimit === "fail", annotations: values["limit-annotations"] ?? false };
 }
 
 /**
  * Report passed and unchecked limits on stderr, shown even with --quiet, with GitHub Actions
  * annotations when asked (the runner reads workflow commands from either stream), and set the exit status.
  */
-function reportLimits(checks: readonly LimitCheck[], options: LimitArguments): void {
-  for (const line of limitMessages(checks)) process.stderr.write(`${line}\n`);
+function reportLimits(
+  checks: readonly LimitCheck[],
+  options: LimitArguments,
+  measurements?: readonly RunMeasurement[],
+): void {
+  for (const line of limitMessages(checks, measurements)) process.stderr.write(`${line}\n`);
   if (options.annotations) {
-    for (const line of limitAnnotations(checks, options.fail ? "error" : "warning")) process.stderr.write(`${line}\n`);
+    for (const line of limitAnnotations(checks, options.fail ? "error" : "warning", measurements))
+      process.stderr.write(`${line}\n`);
   }
   if (options.fail && checks.some((check) => check.result === "over")) process.exitCode = overLimitStatus;
 }
@@ -441,6 +472,8 @@ async function analyze(args: string[]): Promise<void> {
     throw new UsageError("--open requires HTML or SVG output");
   if (values.open && toStdout) throw new UsageError("--open requires a report file, not standard output");
   const precise = preciseArguments(values);
+  if (precise?.plan.dryRun && limits.measurement === "provider")
+    throw new UsageError("--dry-run counts nothing, so it cannot check --limit-measurement provider");
   // Fails with the path named, before Git's own message can.
   repositoryRoot(repository);
 
@@ -469,15 +502,41 @@ async function analyze(args: string[]): Promise<void> {
     const context = upFrontContext(components, provider, latest?.geminiContextFiles);
     return hasUpFront(upFrontTotals(context)) ? [context] : [];
   });
-  // Limits use the local measurement, which a dry run has already taken.
+  // Limits use the local measurement, which a dry run has already taken, unless they use each agent's own count.
+  const keeping = upFrontContexts.filter((context) => keepsUpFront(upFrontTotals(context)));
+  const own = new Map<SessionProvider, LimitFigure>();
+  const ownCounted = new Set<SessionProvider>();
+  const uncounted = new Map<SessionProvider, UncountedReason>();
+  if (limits.measurement === "provider") {
+    for (const context of keeping) {
+      const { provider } = context;
+      // Only empty files: zero in any count.
+      if (!context.tokens) {
+        own.set(provider, { before: null, after: 0 });
+        continue;
+      }
+      const tokens = ownUpFrontTokens(
+        context,
+        analyzed.providerMeasurements?.find((measured) => measured.provider === provider),
+        (component) =>
+          provider === "claude" || provider === "codex" || provider === "gemini"
+            ? component.providerTokenCounts?.[provider]?.tokens
+            : undefined,
+      );
+      if (typeof tokens === "number") {
+        own.set(provider, { before: null, after: tokens });
+        ownCounted.add(provider);
+      } else uncounted.set(provider, tokens);
+    }
+  }
   const checks = limits.limits.length
     ? checkLimits(limits.limits, {
         total: { before: null, after: latest?.estimatedTokens ?? 0 },
-        upFront: new Map(
-          upFrontContexts
-            .filter((context) => keepsUpFront(upFrontTotals(context)))
-            .map((context) => [context.provider, { before: null, after: context.tokens }]),
-        ),
+        ...(limits.measurement === "provider"
+          ? { upFront: own, uncounted, ownCounted, measurement: "provider" as const }
+          : {
+              upFront: new Map(keeping.map((context) => [context.provider, { before: null, after: context.tokens }])),
+            }),
       })
     : null;
   if (precise?.plan.dryRun) {
@@ -573,7 +632,7 @@ async function analyze(args: string[]): Promise<void> {
   }
   if (checks) {
     say(limitSummary(checks));
-    reportLimits(checks, limits);
+    reportLimits(checks, limits, report.providerMeasurements);
   }
   if (report.shallow) process.stderr.write("Warning: shallow clone; earlier history is unavailable.\n");
   for (const line of submoduleNotes(report.submodules ?? [])) process.stderr.write(`Note: ${line}\n`);
@@ -708,6 +767,8 @@ async function diff(args: string[]): Promise<void> {
   )
     throw new UsageError("--json-output and --output must be different files");
   const precise = preciseArguments(values);
+  if (precise?.plan.dryRun && limits.measurement === "provider")
+    throw new UsageError("--dry-run counts nothing, so it cannot check --limit-measurement provider");
   repositoryRoot(repository);
   let delta: PullRequestDelta;
   try {
@@ -720,7 +781,8 @@ async function diff(args: string[]): Promise<void> {
     saveCache(precise?.cache);
   }
   // Limits use the local measurement, which a dry run has already taken.
-  if (limits.limits.length) delta = { ...delta, limits: checkLimits(limits.limits, limitFigures(delta)) };
+  if (limits.limits.length)
+    delta = { ...delta, limits: checkLimits(limits.limits, limitFigures(delta, limits.measurement)) };
   if (precise?.plan.dryRun) {
     process.stdout.write("Dry run: nothing was sent and no delta was written.\n");
     if (delta.limits) {
@@ -744,7 +806,7 @@ async function diff(args: string[]): Promise<void> {
     // When standard output holds the delta itself, the path goes to standard error.
     (destination === null ? process.stderr : process.stdout).write(`JSON delta: ${jsonDestination}\n`);
   }
-  if (delta.limits) reportLimits(delta.limits, limits);
+  if (delta.limits) reportLimits(delta.limits, limits, delta.providerMeasurements);
 }
 
 function skill(args: string[]): void {

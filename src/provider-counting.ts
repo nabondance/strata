@@ -123,13 +123,17 @@ export class TextCheck implements ContentUse {
  * disclose it. A rate-limited failure also says how many counts came back and were cached first.
  */
 type CountFailure = Error & {
+  /** What a report or limit message may repeat: only wording of Strata's own and an endpoint's error code. */
   reason?: string;
   sentText?: boolean;
   rateLimited?: { cached: boolean; counted: number; left: number };
 };
 
-/** Git object IDs in an error would survive `--shareable`, so recorded reasons leave them out. */
-const withoutObjectIds = (reason: string) => reason.replace(/\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g, "<object>");
+/**
+ * Recorded for a failure that did not come from a count endpoint. Git's own message can hold paths,
+ * object IDs, or a remote's URL, which would reach shareable reports and pull request annotations.
+ */
+const unreadable = "a file version could not be read or counted";
 
 /**
  * Count one provider's distinct blobs with one method. Remote counts come from the cache when it has
@@ -232,7 +236,7 @@ async function countWithMethod(
       try {
         counts.set(blob, count(local!.count(body)));
       } catch (error) {
-        throw failure(blob, error);
+        throw failure(blob, error, unreadable);
       }
     }
   }
@@ -249,11 +253,12 @@ async function countWithMethod(
     };
   }
 
-  function failure(blob: string, error: unknown): CountFailure {
-    const reason = error instanceof Error ? error.message : String(error);
-    return Object.assign(new Error(`Could not count ${provider} instructions at ${wanted.get(blob)}: ${reason}`), {
+  /** `recorded` replaces the error's message in reports when it did not come from `countRemoteText`. */
+  function failure(blob: string, error: unknown, recorded?: string): CountFailure {
+    const message = error instanceof Error ? error.message : String(error);
+    return Object.assign(new Error(`Could not count ${provider} instructions at ${wanted.get(blob)}: ${message}`), {
       ...((error as { rateLimited?: boolean } | null)?.rateLimited ? { rateLimited: progress() } : {}),
-      reason,
+      reason: recorded ?? message,
     });
   }
 
@@ -295,7 +300,7 @@ async function countWithMethod(
         if (failed) break;
       }
     } catch (error) {
-      failed ??= failure(current, error);
+      failed ??= failure(current, error, unreadable);
     } finally {
       // Requests already in flight finish before the next method starts, without waiting out rate limits.
       if (failed) remoteOptions?.pacer?.stop();
@@ -428,8 +433,8 @@ export async function countProviderBlobs(
       } catch (error) {
         last = error instanceof Error ? error : new Error(String(error));
         if ((last as CountFailure).sentText && labels.recipient) alsoSentTo.add(labels.recipient);
-        // The reason omits the path and object IDs, so a shareable report's fallbacks reveal neither.
-        const reason = withoutObjectIds((last as CountFailure).reason ?? last.message);
+        // The reason omits the path and Git's own message, so fallbacks reveal nothing of either.
+        const reason = (last as CountFailure).reason ?? unreadable;
         fallbacks.push(`${labels.credential ?? labels.method} failed: ${reason}`);
         if (method !== methods.at(-1)) onNotice?.(`${last.message}; trying the next method.`);
         const limited = (last as CountFailure).rateLimited;
