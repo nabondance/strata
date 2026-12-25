@@ -314,3 +314,30 @@ test("splits what Claude Code loads at launch from what it loads for work in a f
     cleanup();
   }
 });
+
+test("counts the same imported files in analyze and diff when a rule meets a chain at the hop limit", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-up-front-hops-");
+  try {
+    put("README.md", "Base.\n");
+    const base = commit("No configuration");
+    // Claude Code opens CLAUDE.md first, so d.md is four hops out and its import is not followed.
+    put("CLAUDE.md", "@docs/a.md\n");
+    put("docs/a.md", "@b.md\n");
+    put("docs/b.md", "@c.md\n");
+    put("docs/c.md", "@d.md\n");
+    put("docs/d.md", "@e.md\n");
+    put("docs/e.md", "Past the limit.\n");
+    put(".claude/rules/rule.md", "@../../docs/d.md\n");
+    const head = commit("A rule imports the last file of a CLAUDE.md chain");
+
+    const report = await analyzeRepository(repo);
+    const { components } = expandRevisions(report).at(-1);
+    assert.ok(components.some(({ path }) => path === "docs/d.md"));
+    assert.ok(!components.some(({ path }) => path === "docs/e.md"));
+    const { files, ...totals } = upFrontContext(components, "claude");
+    const { after } = compareGitCommits(repo, base, head).upFront.find(({ provider }) => provider === "claude");
+    assert.deepEqual({ provider: "claude", ...after }, { ...totals, fileCount: files.length });
+  } finally {
+    cleanup();
+  }
+});
