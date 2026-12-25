@@ -18,7 +18,7 @@ const fence = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 const frontmatter = /^---[^\S\n]*\n[\s\S]*?---/;
 
 const attributes = /(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*/.source;
-const tag = `<(?:/[a-z][\\w-]*|[a-z][\\w-]*${attributes}\\s*/?)\\s*>`;
+const tag = `<(?:/[a-z][\\w-]*\\s*|[a-z][\\w-]*${attributes}\\s*/?)>`;
 const blockTags =
   "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|" +
   "fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|" +
@@ -26,17 +26,24 @@ const blockTags =
   "tr|track|ul";
 /**
  * A line that can start an HTML block, inside a list item or not: one that begins with a tag whose
- * content is raw text (the second group), with a block tag, or that holds one other tag and nothing
- * else (the third group), which starts a block only where it does not continue a paragraph.
+ * content is raw text (the first group), with a block tag, or that holds one other tag and nothing
+ * else (the second group), which starts a block only where it does not continue a paragraph.
  */
 const htmlStart = new RegExp(
-  `^([ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*)` +
-    `(?:<(pre|script|style|textarea)(?=[\\s>]|$)|</?(?:${blockTags})(?=[\\s/>]|$)|(${tag})\\s*$)`,
+  "^[ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*" +
+    `(?:<(pre|script|style|textarea)(?=[\\s>]|$)|</?(?:${blockTags})(?=[\\s/>]|$)|(?!</(?:pre|script|style|textarea)\\s*>)(${tag})\\s*$)`,
   "i",
 );
-const listItem = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]/;
+const listItem = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)+/;
+/** A line that ends a list item when it is indented less than the item's text; so does an opening tag. */
+const leavesItem = /^[ \t]*(?:(?:[-*+]|\d+[.)]|#{1,6})(?:[ \t]|$)|([-*_])\1{2,}[ \t]*$|`{3}|~{3})/;
+const openingTag = /^[ \t]*<[a-z].*>/i;
 /** A blank line, heading, rule, or list item: a line after which a tag starts a block. */
 const notParagraph = /^[ \t]*(?:$|#{1,6}(?:[ \t]|$)|([-=*_])\1{2,}[ \t]*$|(?:[-*+]|\d+[.)])[ \t])/;
+
+/** How far a line, or the marker of a list item, is indented: a tab counts as four spaces. */
+const width = (text: string) => text.replaceAll("\t", "    ").length;
+const indent = (line: string) => width(/^[ \t]*/.exec(line)![0]);
 
 /**
  * Blank frontmatter, fenced code blocks, HTML blocks and comments, code spans, and the markup that
@@ -48,8 +55,10 @@ function visibleText(text: string): string[] {
     .replace(frontmatter, (block) => block.replace(/[^\n]/g, ""))
     .split(/\r?\n/);
   let open: string | null = null;
-  // An HTML block runs to the line that `end` matches, or to a list item left of its first tag.
-  let html: { end: RegExp; column: number } | null = null;
+  // The column where the text of the current list item starts, or 0 outside a list.
+  let item = 0;
+  // An HTML block runs to the line that `end` matches, or to the end of the list item that holds it.
+  let html: { end: RegExp; item: number } | null = null;
   // A comment that starts a line runs to its `-->`, or to the end of the file. Claude Code reads the
   // rest of that line as plain text, without Markdown. A comment inside a paragraph is inline; see
   // `blankInline`.
@@ -58,8 +67,7 @@ function visibleText(text: string): string[] {
   const visible: string[] = [];
   const visibleLine = (line: string): string => {
     if (html) {
-      const item = listItem.exec(line);
-      const left = item !== null && item[1]!.length < html.column;
+      const left = indent(line) < html.item && leavesItem.test(line);
       if (left || html.end.test(line)) html = null;
       if (!left) return "";
     }
@@ -74,6 +82,13 @@ function visibleText(text: string): string[] {
       if (!comment) afterComment.set(visible.length, line.slice(close + 3).replace(/<!--(?:(?!<!--).)*?-->/g, ""));
       return "";
     }
+    const inItem = item > 0;
+    const marker = listItem.exec(line);
+    if (marker) item = width(marker[0]);
+    else if (line.trim() && indent(line) < item) {
+      // Without a blank line before it, any other line continues the item's paragraph.
+      if (!visible.at(-1)?.trim() || leavesItem.test(line) || openingTag.test(line)) item = indent(line);
+    }
     const start = fence.exec(line);
     // A backtick fence's info string cannot contain a backtick.
     if (start && !(start[1]![0] === "`" && start[2]!.includes("`"))) {
@@ -81,9 +96,11 @@ function visibleText(text: string): string[] {
       return "";
     }
     const block = htmlStart.exec(line);
-    if (block && (!block[3] || block[1] || notParagraph.test(visible.at(-1) ?? ""))) {
-      const end = block[2] ? new RegExp(`</${block[2]}>`, "i") : /^[ \t]*$/;
-      if (!end.test(line)) html = { end, column: block[1]!.length };
+    // Outside a list, four spaces make a line code or the rest of a paragraph.
+    const starts = !block?.[2] || inItem || item > 0 || notParagraph.test(visible.at(-1) ?? "");
+    if (block && starts && (item > 0 || indent(line) < 4)) {
+      const end = block[1] ? new RegExp(`</${block[1]}>`, "i") : /^[ \t]*$/;
+      if (!end.test(line)) html = { end, item };
       return "";
     }
     return line;
@@ -91,7 +108,7 @@ function visibleText(text: string): string[] {
   for (const line of lines) visible.push(visibleLine(line));
   const paragraphs = visible.join("\n").split(/(\n[ \t]*\n)/);
   const output = paragraphs
-    .map((paragraph) => blankClosers(blankInline(paragraph)))
+    .map((paragraph) => blankClosers(blankInline(paragraph), paragraph))
     .join("")
     .split("\n");
   for (const [index, rest] of afterComment) output[index] = rest;
@@ -151,9 +168,9 @@ function blankInline(paragraph: string): string {
   }
 }
 
-const inlineTag = new RegExp(`<(?=${tag.slice(1)})`, "gi");
+const inlineTag = new RegExp(`(?<!\\\\)<(?=${tag.slice(1)})`, "gi");
 // A link's text and `]`, before its destination and optional title. An image has a `!` first.
-const linkText = /(!?\[[^[\]]*)\](?=\((?:[^\s()]|\([^\s()]*\))*(?:\s+["'][^()]*)?\))/g;
+const linkText = /(!?\[[^[\]]*)(?<!\\)\](?=\((?:[^\s()]|\([^\s()]*\))*(?:\s+["'][^()]*)?\))/g;
 // Runs of `*` and `_`, and the line breaks before a heading or list item, which emphasis cannot cross.
 const emphasis = /\n(?=[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t])|(?<!\\)([*_])\1*/g;
 const word = /[\p{L}\p{N}]/u;
@@ -162,9 +179,10 @@ const word = /[\p{L}\p{N}]/u;
  * Put a space where markup ends the text before it: at an HTML tag, at the `]` of a link, and at the
  * `*` or `_` that closes emphasis. Claude Code looks for imports in the text Markdown leaves, so
  * `**see @a.md**` names `a.md`. Unmatched markup is literal, and markup that opens is kept: an `@`
- * right after it is not read as an import.
+ * right after it is not read as an import. `source` is the paragraph before `blankInline`, of the same
+ * length: a `*` beside a code span touches text, not a space.
  */
-function blankClosers(paragraph: string): string {
+function blankClosers(paragraph: string, source: string): string {
   const text = paragraph
     .replace(linkText, (match, before: string) => (before[0] === "!" ? match : `${before} `))
     .replace(inlineTag, " ");
@@ -175,7 +193,7 @@ function blankClosers(paragraph: string): string {
       opened._ = 0;
       return run;
     }
-    const [before, after] = [text[offset - 1] ?? " ", text[offset + run.length] ?? " "];
+    const [before, after] = [source[offset - 1] ?? " ", source[offset + run.length] ?? " "];
     // A run closes after text and opens before it; between two letters, `_` does neither.
     const closes = word.test(before) ? mark === "*" || !word.test(after) : /\S/.test(before) && !word.test(after);
     const opens = word.test(after) ? mark === "*" || !word.test(before) : /\S/.test(after) && !word.test(before);

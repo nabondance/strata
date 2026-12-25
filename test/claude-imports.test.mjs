@@ -110,6 +110,12 @@ test("reads an import's path without the punctuation that ends its sentence or l
 
 const paths = (text) => importPaths(text).map(({ path }) => path);
 
+test("reads a long run of spaces after `<a` in linear time", () => {
+  const start = performance.now();
+  assert.deepEqual(paths(`<a${" ".repeat(200_000)}\n@a.md`), ["a.md"]);
+  assert.ok(performance.now() - start < 5000);
+});
+
 test("reads no import in frontmatter or an HTML block", () => {
   // Frontmatter ends at the next `---`; without one, or below the first line, there is none.
   assert.deepEqual(importPaths("---\nx: @a.md\n---\n@b.md"), [{ path: "b.md", line: 4 }]);
@@ -132,6 +138,20 @@ test("reads no import in frontmatter or an HTML block", () => {
   // In a list item, a block also ends at the next item.
   assert.deepEqual(paths("- item\n  <details>\n  @a.md\n- @b.md"), ["b.md"]);
   assert.deepEqual(paths("- <note>\n  @a.md\n- @b.md"), ["b.md"]);
+  // A closing tag below a list belongs to its last item, so a heading, item, or fence ends that block too.
+  assert.deepEqual(paths("<important>\n\n- item\n</important>\n## Next\n@a.md"), ["a.md"]);
+  assert.deepEqual(paths("- item\n</details>\n- see @a.md"), ["a.md"]);
+  assert.deepEqual(paths("- item\n</details>\n```\n\n@a.md\n```\n@b.md"), ["b.md"]);
+  // An opening tag ends the list instead.
+  assert.deepEqual(paths("- item\n<important>\n## Next\n@a.md"), []);
+  assert.deepEqual(paths("- item\n\n  text\n<important>\n@a.md"), []);
+  assert.deepEqual(paths("- item\n  text\n  <note>\n  @a.md"), []);
+  // Outside a list, indentation does not make a tag start a block, and an item does not end one.
+  assert.deepEqual(paths("text\n  <example>\n  @a.md"), ["a.md"]);
+  assert.deepEqual(paths("- item\n\ntext\n  <example>\n  @a.md"), ["a.md"]);
+  assert.deepEqual(paths("  <example>\n- see @a.md"), []);
+  assert.deepEqual(paths("    <div>\n@a.md"), ["a.md"]);
+  assert.deepEqual(paths("</pre>\n@a.md"), ["a.md"]);
 });
 
 test("ends a path where Markdown closes the text around it", () => {
@@ -145,6 +165,8 @@ test("ends a path where Markdown closes the text around it", () => {
     "[see @a.md](https://example.com)",
     '[**see @a.md**](x_(y) "title")',
     "see @a.md<br>",
+    "**see `code` and @a.md**",
+    "**`code` @a.md**: more",
     "<b>see @a.md</b>",
     'see @a.md<a href="x">y</a>',
     "<!-- note -->@a.md",
@@ -159,6 +181,13 @@ test("ends a path where Markdown closes the text around it", () => {
   assert.deepEqual(paths("_see @snake_case.md_ and @docs/_partial.md"), ["snake_case.md", "docs/_partial.md"]);
   assert.deepEqual(paths("see @docs/*.md and @a.md](x) and ![see @b.md](x)"), ["docs/*.md", "a.md](x)", "b.md](x)"]);
   assert.deepEqual(paths("see @a.md<5 and @docs/<name>/b.md"), ["a.md<5", "docs/"]);
+  // No text after an escaped tag or bracket joins the path.
+  assert.deepEqual(paths("@docs/a\\<b>secret [@x see @docs/b\\](x)secret"), ["docs/a", "docs/b"]);
+  // A tag may span lines; the lines below it keep their numbers.
+  assert.deepEqual(importPaths('x <a\nhref="y">z</a>\n@a.md\n\n<!-- note --> @b.md'), [
+    { path: "a.md", line: 3 },
+    { path: "b.md", line: 5 },
+  ]);
   // Emphasis inside a path breaks it, as in Claude Code.
   assert.deepEqual(paths("@src/__tests__/guide.md"), ["src/__tests"]);
   // The text after a comment that starts a line is not Markdown.
