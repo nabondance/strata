@@ -36,7 +36,7 @@ export interface Classification {
   legacy?: true;
   skillRoot?: string;
   skillRole?: "manifest" | "resource";
-  /** Set on `CLAUDE.md`, `CLAUDE.local.md`, and `AGENTS.md`, where Claude Code starts expanding `@path` imports. */
+  /** Set on `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, and Claude rules, where Claude Code starts expanding `@path` imports. */
   importRoot?: true;
   /** Set on files recognized only because a Claude `@path` import reaches them; never by `classify`. */
   imported?: boolean;
@@ -52,8 +52,9 @@ export interface Classification {
 export type UpFront = "listed" | "unresolved";
 
 /**
- * Root instruction files that sessions started at the repository root load. `REVIEW.md` is left
- * out, because only code review reads it, and `.gemini/system.md`, which needs `GEMINI_SYSTEM_MD`.
+ * Root instruction files that sessions started at the repository root load; `.claude/AGENTS.md`
+ * only in Claude Code, see `upFrontContext`. `REVIEW.md` is left out, because only code review
+ * reads it, and `.gemini/system.md`, which needs `GEMINI_SYSTEM_MD`.
  * Cursor's documentation no longer says when the legacy `.cursorrules` applies.
  */
 const upFrontPaths: Record<string, UpFront> = {
@@ -61,6 +62,7 @@ const upFrontPaths: Record<string, UpFront> = {
   ".claude/CLAUDE.md": "listed",
   "CLAUDE.local.md": "listed",
   "AGENTS.md": "listed",
+  ".claude/AGENTS.md": "listed",
   "AGENTS.override.md": "listed",
   "GEMINI.md": "listed",
   ".github/copilot-instructions.md": "listed",
@@ -177,7 +179,7 @@ function claude(path: string, parts: string[]): Classification | null {
     if (within[0] === "agents")
       return { provider: "claude", ...copilotReads, category: "agents", instructionalText: true };
     if (within[0] === "rules")
-      return { provider: "claude", ...copilotReads, category: "rules", instructionalText: true };
+      return { provider: "claude", ...copilotReads, category: "rules", instructionalText: true, importRoot: true };
     if (within[0] === "commands") return { provider: "claude", category: "commands", instructionalText: true };
     if ((within[0] === "agent-memory" || within[0] === "agent-memory-local") && within.length >= 3) {
       return { provider: "claude", category: "memory", instructionalText: true };

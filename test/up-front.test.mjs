@@ -211,3 +211,94 @@ test("follows Claude imports up front and skips AGENTS.md beside any root Claude
     cleanup();
   }
 });
+
+test("splits what Claude Code loads at launch from what it loads for work in a folder", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-up-front-launch-");
+  const skill = (name) => `---\nname: ${name}\ndescription: The ${name} skill\n---\nBody.\n`;
+  const estimate = (text) => Math.ceil(Buffer.byteLength(text) / 4);
+  try {
+    put("CLAUDE.md", "");
+    put("AGENTS.md", "Shared.\n");
+    put(".claude/AGENTS.md", "Shared, in the Claude folder.\n@notes.md\n");
+    put(".claude/notes.md", "Notes.\n");
+    put(".claude/skills/root/SKILL.md", skill("root"));
+    put("pkg/.claude/skills/nested/SKILL.md", skill("nested"));
+    put("pkg/.claude/skills/broken/SKILL.md", "---\ndescription: [unread]\n---\nBody.\n");
+    put(".cursorignore", "dist\n");
+    const first = commit("An empty CLAUDE.md, .claude/AGENTS.md, and a nested skill folder");
+    const scoped = (text) => `---\npaths: src/**\n---\n${text}`;
+    put("CLAUDE.md", "Root.\n");
+    put(".claude/rules/always.md", "@../../docs/always.md\n@other.md\n");
+    put(".claude/rules/scoped.md", scoped("@../../docs/scoped.md\n"));
+    put(".claude/rules/other.md", scoped("@../../docs/other.md\n"));
+    put("pkg/.claude/rules/nested.md", "@../../../docs/nested.md\n");
+    for (const name of ["always", "scoped", "other", "nested"]) put(`docs/${name}.md`, `Imported by ${name}.\n`);
+    const second = commit("Rules that import");
+    put("CLAUDE.md", "@.claude/rules/scoped.md\n");
+    put(".claude/rules/always.md", "@../../AGENTS.md\n");
+    commit("Import a scoped rule from CLAUDE.md and AGENTS.md from a rule");
+
+    const report = await analyzeRepository(repo);
+    const revisions = expandRevisions(report);
+    const at = (index, provider) => upFrontContext(revisions[index].components, provider);
+    const paths = (context) => context.files.map((component) => component.path).sort();
+    const listing = (name) => estimate(`${name}\nThe ${name} skill`);
+
+    // An empty root Claude file does not hide AGENTS.md, and Claude Code reads .claude/AGENTS.md with it.
+    const launch = at(0, "claude");
+    assert.deepEqual(paths(launch), [".claude/AGENTS.md", ".claude/notes.md", "AGENTS.md", "CLAUDE.md"]);
+    assert.equal(launch.skipped, 0);
+    // Claude Code lists the skills of a nested .claude/skills later; an unreadable one there leaves nothing out.
+    assert.equal(launch.listingTokens, listing("root"));
+    assert.equal(launch.listingUnresolved, 0);
+    assert.ok(launch.onDemandTokens >= estimate(skill("nested")));
+    // Other tools keep .claude/AGENTS.md on demand, and their listings are not split by folder.
+    assert.deepEqual(paths(at(0, "codex")), ["AGENTS.md"]);
+    assert.ok(at(0, "codex").onDemandTokens > 0);
+    assert.deepEqual(paths(at(0, "cursor")), ["AGENTS.md"]);
+    assert.equal(at(0, "cursor").listingTokens, listing("root") + listing("nested"));
+    assert.equal(at(0, "cursor").listingUnresolved, 1);
+
+    // A root rule's imports load at launch, a path-scoped rule's too, but no path-scoped rule does; a
+    // nested rule's imports wait for work in its folder.
+    const rules = at(1, "claude");
+    assert.deepEqual(paths(rules), [
+      ".claude/rules/always.md",
+      "CLAUDE.md",
+      "docs/always.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
+    assert.ok(revisions[1].components.some(({ path, imported }) => path === "docs/nested.md" && imported));
+    // Both AGENTS.md files are skipped beside a CLAUDE.md with text.
+    assert.equal(rules.skipped, 2);
+    assert.equal(
+      rules.fileTokens + rules.onDemandTokens + rules.skippedTokens,
+      viewRevision(revisions[1], "claude").estimatedTokens,
+    );
+    // An import from an instruction file does load a path-scoped rule, and one from a rule loads AGENTS.md.
+    assert.deepEqual(paths(at(2, "claude")), [
+      ".claude/rules/always.md",
+      ".claude/rules/scoped.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
+    assert.equal(at(2, "claude").skipped, 1);
+
+    // The folder names this reads are ones a shareable report keeps.
+    const shareable = expandRevisions(redactReport(report));
+    for (const index of revisions.keys()) {
+      const { files, ...totals } = upFrontContext(shareable[index].components, "claude");
+      const { files: localFiles, ...local } = at(index, "claude");
+      assert.deepEqual(totals, local);
+      assert.equal(files.length, localFiles.length);
+    }
+    const claude = compareGitCommits(repo, first, second).upFront.find(({ provider }) => provider === "claude");
+    assert.equal(claude.before.tokens, launch.tokens);
+    assert.equal(claude.after.tokens, rules.tokens);
+  } finally {
+    cleanup();
+  }
+});

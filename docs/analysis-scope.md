@@ -227,9 +227,10 @@ Claude Code expands `@path` imports in the instruction files it loads. The file 
 
 - Expansion starts at every `CLAUDE.md`, `CLAUDE.local.md`, and `.claude/CLAUDE.md`, at any depth. It does not start at `REVIEW.md`, which Claude Code's Code Review reads but sessions do not load.
 - It then starts at every `AGENTS.md` those chains did not reach.
+- Last, it starts at every Claude rule no earlier chain reached. Claude Code loads the imports of a rule in the root `.claude/rules` at launch, even when the rule sets `paths` and its own text waits for a matching file. It loads those of a rule in a nested `.claude/rules` when it works there.
 - An `AGENTS.md` that a `CLAUDE.md` imports, the documented way to share it, is one hop on that chain, so its own imports are one hop further on.
 - Claude Code also expands imports in an `AGENTS.md` it reads directly. Whether it reads one is a runtime condition Strata does not resolve. So files that only an `AGENTS.md` imports are counted as Claude's, even in a repository whose agents never read them that way.
-- Imports in rules, agents, commands, and skills are followed only when an import reaches the file.
+- Imports in agents, commands, and skills are followed only when an import reaches the file.
 - Imports are read from Markdown (`.md`) files only.
 
 ### How an import path resolves
@@ -276,7 +277,7 @@ Imported files are Claude's only. Copilot also reads `CLAUDE.md`, but its docume
 
 ### What the report stores about imports
 
-Each version of an instruction file, or of Markdown an import reaches, stores its `imports`:
+Each version of an instruction file or Claude rule, or of Markdown an import reaches, stores its `imports`:
 
 - Each import has a 1-based `line` and the repository path it names, as `target`. A repository target named more than once is stored once, at its first line; each external import is kept.
 - `target` is null, with `external: true`, for an import outside the repository.

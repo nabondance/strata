@@ -29,7 +29,7 @@ The repository argument defaults to the current directory. By default, Strata wr
 
 With `--output -`, the summary joins the progress on standard error, and `--quiet` silences both. Progress appears only once a run has taken more than two seconds: one line updated in place on a terminal, or a line per tenth of the history in a log such as CI's.
 
-The summary's `At session start:` line gives each agent's up-front and on-demand tokens. When an agent skips a root `AGENTS.md` by default (Claude Code beside a root Claude file, Codex beside a non-empty `AGENTS.override.md`), the line adds the tokens it skips. When no revision has a recognized file, the summary names the main paths Strata looks for and links to [the analysis scope](analysis-scope.md).
+The summary's `At session start:` line gives each agent's up-front and on-demand tokens. When an agent skips a root `AGENTS.md` by default (Claude Code beside a non-empty root Claude file, Codex beside a non-empty `AGENTS.override.md`), the line adds the tokens it skips. When no revision has a recognized file, the summary names the main paths Strata looks for and links to [the analysis scope](analysis-scope.md).
 
 ```sh
 strata analyze /path/to/repository --open
@@ -314,7 +314,7 @@ The treemap shows the selected revision's instruction files as rectangles. Each 
 
 The **Configuration map** lists the same revision's files in their folders. Each file has a bar for its share of the stored-text tokens.
 
-- **Import lines.** The map draws a line for each Claude `@path` import Strata resolves, with the arrow at the imported file. These are the imports on chains that start at a `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`, up to four hops (one file importing the next), as in the **Claude imports** panel.
+- **Import lines.** The map draws a line for each Claude `@path` import Strata resolves, with the arrow at the imported file. These are the imports on chains that start at a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, or Claude rule, up to four hops (one file importing the next), as in the **Claude imports** panel.
 - **Folders.** A folder holding only one folder shares its row, so `.claude/skills/review` takes one line. Large maps start with deeper folders closed. Select a folder, or use the arrow keys, to open or close it. Select a file to find it in the inventory.
 - **Hover.** Hover or focus a row to highlight its import lines and read what it imports and what imports it.
 - **Unresolved imports**, including those beyond four hops, are counted on the importing row and listed in the **Claude imports** panel, not drawn.

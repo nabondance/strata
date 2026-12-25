@@ -24,19 +24,21 @@ export interface ImportLink {
   symlink?: string;
 }
 
-type Importing = Pick<Component, "path" | "contextFile" | "importRoot" | "imports">;
+type Importing = Pick<Component, "path" | "contextFile" | "importRoot" | "imports"> & {
+  category?: Component["category"];
+};
 
 /**
  * The `@path` imports Claude Code follows from a revision's inventory. Expansion starts at each
- * `CLAUDE.md` and `CLAUDE.local.md` (marked `importRoot`) and follows
- * imports to the files present, by the shortest chain, up to four hops; then it starts again at each
- * `AGENTS.md` (`agents-md` context file) those chains did not reach. A file reached in four hops is
- * loaded, but its own imports are not: those are `depth-limit`. An import of a path no file in the
- * inventory has is `missing`, unless the path is a symlink whose `symlinkTarget` the inventory has,
- * which it then reaches; one outside the repository is `external`. Labels decide the roots,
- * not paths, so a shareable report gives the same edges. Given `roots`, expansion starts only at
- * those of them that are import roots, in the same order. The HTML report embeds this function's
- * source, so it must stay self-contained.
+ * `CLAUDE.md` and `CLAUDE.local.md` (marked `importRoot`) and follows imports to the files present,
+ * by the shortest chain, up to four hops; then it starts again at each `AGENTS.md` (`agents-md`
+ * context file) those chains did not reach, and last at each Claude rule none of them reached. A
+ * file reached in four hops is loaded, but its own imports are not: those are `depth-limit`. An
+ * import of a path no file in the inventory has is `missing`, unless the path is a symlink whose
+ * `symlinkTarget` the inventory has, which it then reaches; one outside the repository is
+ * `external`. Labels decide the roots, not paths, so a shareable report gives the same edges. Given
+ * `roots`, expansion starts only at those of them that are import roots, in the same order. The HTML
+ * report embeds this function's source, so it must stay self-contained.
  */
 export function importLinks(components: readonly Importing[], roots?: readonly Importing[]): ImportLink[] {
   const maxHops = 4;
@@ -81,8 +83,11 @@ export function importLinks(components: readonly Importing[], roots?: readonly I
     }
   };
   // `AGENTS.md` starts a chain only when no `CLAUDE.md` chain reaches it; one that is imported is a hop on that chain.
-  const starts = roots ?? components;
-  expand(starts.filter((component) => component.importRoot && component.contextFile !== "agents-md"));
-  expand(starts.filter((component) => component.importRoot && component.contextFile === "agents-md"));
+  // Claude Code opens each file once and its rules last, so the same holds for a rule either chain reaches.
+  const starts = (roots ?? components).filter((component) => component.importRoot);
+  const rule = (component: Importing) => component.category === "rules";
+  expand(starts.filter((component) => !rule(component) && component.contextFile !== "agents-md"));
+  expand(starts.filter((component) => component.contextFile === "agents-md"));
+  expand(starts.filter(rule));
   return links;
 }

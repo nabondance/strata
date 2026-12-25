@@ -228,7 +228,7 @@ test("follows imports from the roots by the shortest chain, up to four hops", ()
   assert.ok(importLinks.toString().includes(`maxHops = ${maxImportHops}`));
 });
 
-test("starts at AGENTS.md only where no CLAUDE.md chain reaches it", () => {
+test("starts at AGENTS.md, then at rules, only where no earlier chain reaches them", () => {
   const agents = { provider: "shared", category: "instructions", contextFile: "agents-md", importRoot: true };
   const imported = { provider: "claude", category: "instructions", imported: true };
   const chain = [
@@ -257,6 +257,20 @@ test("starts at AGENTS.md only where no CLAUDE.md chain reaches it", () => {
     "c.md 4 resolved",
     "d.md 5 depth-limit",
   ]);
+  // A rule starts a chain after both, so it neither shortens AGENTS.md's chain nor starts one when imported.
+  const rule = { path: ".claude/rules/r.md", provider: "claude", category: "rules", importRoot: true };
+  assert.deepEqual(hops([{ ...rule, imports: [{ line: 1, target: "AGENTS.md" }] }, ...chain]), [
+    ...hops(chain),
+    ".claude/rules/r.md 1 resolved",
+  ]);
+  assert.deepEqual(
+    hops([
+      { ...rule, imports: [{ line: 1, target: "e.md" }] },
+      { ...claude, imports: [{ line: 1, target: rule.path }] },
+      { path: "e.md", ...imported },
+    ]),
+    ["CLAUDE.md 1 resolved", ".claude/rules/r.md 2 resolved"],
+  );
   // A cycle ends where a file is already reached.
   assert.deepEqual(hops([{ ...chain[0], imports: [{ line: 1, target: "AGENTS.md" }] }]), ["AGENTS.md 1 resolved"]);
 });

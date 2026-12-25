@@ -411,6 +411,7 @@ export interface SymlinkEvent {
 
 const entry = (path: string, classification: Classification, imports: ClaudeImport[] | undefined): Importing => ({
   path,
+  category: classification.category,
   ...(classification.contextFile ? { contextFile: classification.contextFile } : {}),
   ...(classification.importRoot ? { importRoot: true as const } : {}),
   ...(imports?.length ? { imports } : {}),
