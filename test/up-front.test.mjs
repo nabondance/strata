@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { analyzeRepository } from "../dist/analyze.js";
 import { expandRevisions } from "../dist/expand.js";
-import { compareGitCommits, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { compareGitCommits, compareGitCommitsWithProviders, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { localPlan } from "../dist/precise.js";
 import { redactReport } from "../dist/privacy.js";
 import { viewRevision } from "../dist/provider-view.js";
 import { renderHtml } from "../dist/report.js";
@@ -29,6 +30,84 @@ test("reads from rule frontmatter whether a root rule loads at launch", () => {
   assert.equal(claude("---\npaths:\n---\n"), "unresolved");
   assert.equal(claude("---\npaths:\n  src: yes\n---\n"), "unresolved");
   assert.equal(claude("---\npaths: src\n"), "unresolved");
+  // Claude Code reads patterns that only say "everything", or nothing, as no scope.
+  for (const paths of [
+    '"**"',
+    "**",
+    "/**",
+    '"**/**"',
+    '"**, /**"',
+    '","',
+    '["**", "/**"]',
+    '[""]',
+    '\n  - "**" # all\n  - /**',
+    '\n  - ""',
+  ]) {
+    assert.equal(claude(`---\npaths: ${paths}\n---\n`), "listed", paths);
+  }
+  for (const paths of [
+    '"**/*"',
+    '"*"',
+    '"**/"',
+    '"**/**/**"',
+    '"**, src/**"',
+    '["**", "src/**"]',
+    "[**]",
+    "[**/*.ts]",
+    '\n  - "**"\n  - src/**',
+    // A quoted item with a YAML escape, such as `\b`, is valid.
+    '\n  - "\\bsrc/**"',
+  ]) {
+    assert.equal(claude(`---\npaths: ${paths}\n---\n`), null, paths);
+  }
+  // The comment is part of the string Claude Code falls back to, so this one is a pattern after all.
+  assert.equal(claude("---\npaths: ** # all\n---\n"), "unresolved");
+  assert.equal(claude("---\npaths: /** # all\n---\n"), "listed");
+  // An unquoted glob in a block list is not YAML, so Claude Code drops the frontmatter, whatever the field.
+  for (const item of [
+    "**/*.ts",
+    "*",
+    "{src,lib}/**",
+    '{"src",lib}/**',
+    "[ab]/**",
+    "!src/**",
+    "@x/**",
+    '"src/**" x',
+    '"src/**',
+  ]) {
+    assert.equal(claude(`---\npaths:\n  - ${item}\n---\n`), "listed", item);
+  }
+  assert.equal(claude('---\npaths:\n  - "src/**"\n  - **/*.ts\n---\n'), "listed");
+  assert.equal(claude("---\nallowed-tools:\n- *.x\npaths: src/**\n---\n"), "listed");
+  for (const item of [
+    "[src/**]",
+    "[src/**, lib/**]",
+    "src/** # *",
+    '"src/**\n    lib"',
+    "src/**\n  - !lib/**",
+    "*anchor",
+  ]) {
+    assert.equal(claude(`---\npaths:\n  - ${item}\n---\n`), null, item);
+  }
+  for (const field of [
+    'tags:\n  - "*.x"',
+    "tags:\n  - Use when: x",
+    'tags:\n  - "a": b',
+    'tags:\n  - {name: "a}b"}',
+    "note: |\n  - *.x",
+    "globs: *.x",
+  ]) {
+    assert.equal(claude(`---\n${field}\npaths: src/**\n---\n`), null, field);
+  }
+  // A quoted value that does not close as one may take `paths` with it.
+  for (const text of ['"a" b', '"a', "'it's x'", '"\\d"']) {
+    assert.equal(claude(`---\ndescription: ${text}\npaths: src/**\n---\n`), "unresolved", text);
+    assert.equal(claude(`---\ndescription: ${text}\npaths: "**"\n---\n`), "listed", text);
+    assert.equal(claude(`---\ndescription: ${text}\n---\n`), "listed", text);
+  }
+  for (const text of ['"a b" # c', '"a\n  b"', "'it''s'", "Use when: x"]) {
+    assert.equal(claude(`---\ndescription: ${text}\npaths: src/**\n---\n`), null, text);
+  }
 
   // Cursor applies a rule to every chat only with `alwaysApply: true`.
   assert.equal(cursor("---\nalwaysApply: true\n---\n"), "listed");
@@ -337,6 +416,77 @@ test("counts the same imported files in analyze and diff when a rule meets a cha
     const { files, ...totals } = upFrontContext(components, "claude");
     const { after } = compareGitCommits(repo, base, head).upFront.find(({ provider }) => provider === "claude");
     assert.deepEqual({ provider: "claude", ...after }, { ...totals, fileCount: files.length });
+  } finally {
+    cleanup();
+  }
+});
+
+test("counts a Claude rule up front whatever its name, and one whose paths do not scope it", async () => {
+  const { repo, git, put, commit, cleanup } = syntheticRepo("strata-up-front-rules-");
+  try {
+    put("CLAUDE.md", "Root.\n");
+    put(".claude/rules/api.md", '---\npaths:\n  - "src/**/*.ts"\n---\nAPI rule.\n');
+    commit("A scoped rule");
+    put(".claude/rules/api.md", "---\npaths:\n  - src/**/*.ts\n  - **/*.tsx\n---\nAPI rule.\n");
+    put(".claude/rules/all.md", '---\npaths: "**"\n---\nEverywhere.\n');
+    commit("Forget the quotes");
+    put(".claude/rules/api.md", '---\ndescription: "API" rule\npaths: src/**\n---\nAPI rule.\n');
+    git("rm", "-q", ".claude/rules/all.md");
+    commit("Break a quoted description");
+    git("rm", "-q", ".claude/rules/api.md");
+    put(".claude/rules/CLAUDE.md", "Rule one.\n@../../docs/guide.md\n");
+    put("docs/guide.md", "Guide.\n");
+    put(".claude/rules/CLAUDE.local.md", "Rule two.\n");
+    put(".claude/rules/team/AGENTS.md", "Rule three.\n");
+    put(".claude/rules/AGENTS.md", '---\npaths: "src/**"\n---\nRule four.\n');
+    put(".claude/rules/REVIEW.md", "Rule five.\n");
+    put(".claude/rules/AGENTS.override.md", "Rule six.\n");
+    put("pkg/.claude/rules/CLAUDE.md", "Nested rule.\n");
+    put(".cursorrules", "Legacy rules.\n");
+    put(".github/copilot-instructions.md", "Copilot root.\n");
+    commit("Name rules like instruction files");
+
+    const revisions = expandRevisions(await analyzeRepository(repo));
+    const at = (index, provider = "claude") => upFrontContext(revisions[index].components, provider);
+    const paths = (components) => components.map((component) => component.path).sort();
+    assert.deepEqual(paths(at(0).files), ["CLAUDE.md"]);
+    assert.deepEqual(paths(at(1).files), [".claude/rules/all.md", ".claude/rules/api.md", "CLAUDE.md"]);
+    assert.equal(at(1).unresolved, 0);
+    assert.deepEqual(paths(at(2).files), ["CLAUDE.md"]);
+    assert.equal(at(2).unresolved, 1);
+
+    // The scoped AGENTS.md and the nested rule load on demand; an import in a rule is still followed.
+    assert.deepEqual(paths(at(3).files), [
+      ".claude/rules/AGENTS.override.md",
+      ".claude/rules/CLAUDE.local.md",
+      ".claude/rules/CLAUDE.md",
+      ".claude/rules/REVIEW.md",
+      ".claude/rules/team/AGENTS.md",
+      "CLAUDE.md",
+      "docs/guide.md",
+    ]);
+    assert.equal(at(3).skipped, 0);
+    const rules = revisions[3].components.filter((component) => component.path.includes(".claude/rules/"));
+    assert.ok(rules.every(({ provider, category }) => provider === "claude" && category === "rules"));
+
+    // Codex and Cursor keep the files they read by name; Copilot reads the folder. None has them up front.
+    const rulesReadBy = (provider) =>
+      paths(viewRevision(revisions[3], provider).components).filter((path) => path.startsWith(".claude/rules/"));
+    const agents = [".claude/rules/AGENTS.md", ".claude/rules/team/AGENTS.md"];
+    assert.deepEqual(rulesReadBy("codex"), [".claude/rules/AGENTS.md", ".claude/rules/AGENTS.override.md", agents[1]]);
+    assert.deepEqual(rulesReadBy("cursor"), agents);
+    assert.equal(rulesReadBy("copilot").length, 6);
+    // The rules Codex reads are still counted with its own encoding, in `diff` as in `analyze`.
+    const counts = await analyzeRepository(repo, { providerPlan: localPlan() });
+    const codexCounted = counts.components.filter((component) => component.providerTokenCounts?.codex);
+    assert.deepEqual(paths(codexCounted), rulesReadBy("codex"));
+    const delta = await compareGitCommitsWithProviders(repo, "HEAD~1", "HEAD", { providerPlan: localPlan() });
+    const { afterTokens } = delta.providerTotals.find(({ provider }) => provider === "codex");
+    assert.ok(afterTokens > 0);
+    assert.equal(afterTokens, counts.revisions.at(-1).providerTokenTotals.codex);
+    assert.deepEqual(paths(at(3, "codex").files), []);
+    assert.deepEqual(paths(at(3, "cursor").files), []);
+    assert.deepEqual(paths(at(3, "copilot").files), [".github/copilot-instructions.md", "CLAUDE.md"]);
   } finally {
     cleanup();
   }

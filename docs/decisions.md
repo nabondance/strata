@@ -604,16 +604,16 @@ The boundary follows each tool's documentation:
 The split is derived from labels, so it needs no per-revision field and survives `--shareable`. A component carries `upFront: "listed"` when its readers may keep it from the start of a session:
 
 - the root `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/AGENTS.md` (which counts for Claude Code only), `AGENTS.override.md`, `GEMINI.md`, and `.github/copilot-instructions.md`;
-- a rule under the root `.claude/rules` (at any depth inside it) without `paths`;
+- a rule under the root `.claude/rules` (at any depth inside it, whatever its file name) that `paths` does not scope;
 - a root `.cursor/rules` rule with `alwaysApply: true`.
 
 `upFrontContext` in `src/up-front.ts`, which the HTML report embeds, applies `providerReads`, the `AGENTS.md` and override defaults, and the imports. For Claude Code, it also tells root rules and skills from nested ones by the folder names `--shareable` keeps. A path-scoped rule that only another rule or `CLAUDE.local.md` imports stays on demand, as Claude Code leaves it out, but its own imports are up front.
 
-A rule's frontmatter decides only for the tool that owns it. Copilot reads `.claude/rules` along with its own rules, so those files are on demand in the Copilot figure. Rule frontmatter is read with the [skill-listing YAML subset](#skill-listings). For Claude, a `paths` string, flow list, or block list scopes the rule. Rule content is read for this even when the measurement needs only sizes.
+A rule's frontmatter decides only for the tool that owns it. Copilot reads `.claude/rules` along with its own rules, so those files are on demand in the Copilot figure. Rule frontmatter is read with the [skill-listing YAML subset](#skill-listings). For Claude, a `paths` string, flow list, or block list scopes the rule, unless every pattern in it is `**`, `/**`, `**/**`, or empty: Claude Code 2.1.358 loads such a rule at launch. A block list item YAML rejects, such as `- **/*.ts` or `- {src,lib}/**` without quotes, under `paths` or any other field, makes Claude Code drop the frontmatter and load the rule at launch too, so Strata lists it. Rule content is read for this even when the measurement needs only sizes.
 
 `upFront: "unresolved"` marks a file that may be read up front but is counted on demand. The report counts these beside the figures. They are:
 
-- a root rule whose frontmatter Strata cannot read, or whose `paths` or `alwaysApply` value it cannot interpret. Claude Code loads a rule whose YAML does not parse as if it had no `paths`, but Strata cannot tell a YAML error from YAML outside its subset.
+- a root rule whose frontmatter Strata cannot read, or whose `paths` or `alwaysApply` value it cannot interpret, or a Claude rule with `paths` where a field's quoted value does not close or has text after it. Claude Code loads a rule whose YAML does not parse as if it had no `paths`, but apart from the list items above Strata cannot tell a YAML error from YAML outside its subset.
 - the root `.cursorrules`, whose loading Cursor's current documentation no longer describes.
 
 A skill manifest that a Claude import reaches is counted both as an up-front file and by its listing.

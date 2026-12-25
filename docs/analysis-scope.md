@@ -88,6 +88,7 @@ Other path rules:
 
 - Projects also keep their own notes and reports in `.cursor/`, so Markdown elsewhere under it, such as `.cursor/docs/` or `.cursor/NOTES.md`, is not inventoried.
 - Tracked skill references, scripts, and assets of any extension are grouped with their skill directory as source-only resources. A directory that holds only resources, with no `SKILL.md`, is not treated as a valid skill.
+- A Markdown file in `.claude/rules` is a Claude rule whatever its name, `CLAUDE.md`, `AGENTS.md`, and `REVIEW.md` included. An `AGENTS.md` there keeps Codex, and Cursor when configured, as readers, but is not counted for Gemini CLI.
 - Files outside these conventions are not assumed to be agent configuration.
 - Git symlinks are skipped. The exception is a symlink that a Claude `@path` import names: the link is still not inventoried, but the import reaches the file it leads to; see [How an import path resolves](#how-an-import-path-resolves).
 - These path labels identify candidate files. They do not claim that a file was loaded at runtime.
