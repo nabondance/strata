@@ -6,9 +6,9 @@ export const filesScript = `    function renderInventory() {
         (!providerFilter || component.provider === providerFilter) &&
         (!categoryFilter || component.category === categoryFilter) &&
         (!pathSearch || component.path.toLocaleLowerCase().includes(pathSearch)));
-      $('files-total').textContent = fmt(revision.components.length);
+      $('files-total').textContent = fmt(revision.componentCount) + moreLinked(revision);
       $('inventory-count').hidden = matching.length === revision.components.length;
-      $('inventory-count').textContent = 'Showing ' + fmt(matching.length) + ' of ' + fmt(revision.components.length) + ' files. Filters do not change the totals above.';
+      $('inventory-count').textContent = 'Showing ' + fmt(matching.length) + ' of ' + fmt(revision.components.length) + (moreLinked(revision) ? ' paths' : ' files') + '. Filters do not change the totals above.';
       const files = $('files');
       files.replaceChildren();
       inventoryRows = new Map();
@@ -25,7 +25,7 @@ export const filesScript = `    function renderInventory() {
         row.tabIndex = -1;
         const tokensCell = text('td', component.estimatedTokens === null ? '—' : fmt(component.estimatedTokens), 'num');
         if (component.skill?.listing) tokensCell.title = listingLabel(component).slice(3);
-        row.append(text('td', component.path, 'path'), text('td', component.provider, 'kind'), text('td', categoryLabel(component), 'kind'), tokensCell, text('td', fmt(component.bytes), 'num'));
+        row.append(pathCell(component.path, component.link?.target), text('td', component.provider, 'kind'), text('td', categoryLabel(component), 'kind'), tokensCell, text('td', fmt(component.bytes), 'num'));
         for (const provider of providerColumns) {
           // A Gemini context file has a Gemini count only for revisions whose settings make Gemini read it.
           const count = providerReads(component, provider, revision.geminiContextFiles) ? component.providerTokenCounts?.[provider] : undefined;

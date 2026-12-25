@@ -1,5 +1,6 @@
 import type { Component, PluginCatalog, PluginState, RevisionSnapshot } from "./model.js";
 import type { SkillListing } from "./skill-listing.js";
+import { countedDeltas, storedOnce } from "./stored-once.js";
 
 /** The part of a revision a comparison reads. */
 export type ComparedRevision = Pick<RevisionSnapshot, "components" | "estimatedTokens">;
@@ -22,10 +23,13 @@ export interface ComponentDelta {
   legacy?: true;
   /** Set when the file is in the inventory only because a Claude `@path` import reaches it. */
   imported?: true;
+  /** Set when the path was reached through a symlink at either side; see `Component.link`. */
+  link?: { before?: Component["link"]; after?: Component["link"] };
   kind: "added" | "removed" | "edited";
   beforeTokens: number | null;
   afterTokens: number | null;
   deltaFiles: number;
+  /** What the file adds to the total: 0 on a path whose text the total counts at another; see `Change.deltaTokens`. */
   deltaTokens: number;
   /** On a skill manifest: its listing at each side, null where the manifest is absent. */
   listing?: { before: SkillListing | null; after: SkillListing | null; deltaTokens: number };
@@ -126,8 +130,11 @@ export interface Comparison {
 }
 
 // This function is also embedded in the standalone HTML report. Keep its runtime
-// dependencies inside the function so the browser uses the same comparison logic.
+// dependencies inside the function so the browser uses the same comparison logic; it may call only
+// `storedOnce` and `countedDeltas`, which the report embeds too.
 export function compareRevisions(baseline: ComparedRevision, target: ComparedRevision): Comparison {
+  const onceBefore = storedOnce(baseline.components);
+  const onceAfter = storedOnce(target.components);
   const groups = (keyFor: (component: Component) => string): ComparisonDelta[] => {
     const totals = new Map<string, ComparisonDelta>();
     const add = (component: Component, side: "before" | "after") => {
@@ -145,8 +152,8 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
         total.afterTokens += component.estimatedTokens ?? 0;
       }
     };
-    for (const component of baseline.components) add(component, "before");
-    for (const component of target.components) add(component, "after");
+    for (const component of onceBefore) add(component, "before");
+    for (const component of onceAfter) add(component, "after");
     return [...totals.values()]
       .map((total) => ({
         ...total,
@@ -160,10 +167,13 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
   const before = new Map(baseline.components.map((component) => [identity(component), component]));
   const after = new Map(target.components.map((component) => [identity(component), component]));
   const components: ComponentDelta[] = [];
+  const rows: Array<Parameters<typeof countedDeltas>[0][number]> = [];
   for (const key of new Set([...before.keys(), ...after.keys()])) {
     const oldComponent = before.get(key);
     const newComponent = after.get(key);
-    if (oldComponent?.blob === newComponent?.blob) continue;
+    // A symlink moved between two equal files, or replaced by a copy, changes no blob.
+    if (oldComponent?.blob === newComponent?.blob && oldComponent?.link?.target === newComponent?.link?.target)
+      continue;
     const component = newComponent ?? oldComponent!;
     const manifest = (entry: Component | undefined) => (entry?.skill?.role === "manifest" ? entry : undefined);
     const listed = manifest(oldComponent) || manifest(newComponent);
@@ -173,11 +183,19 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
       category: component.category,
       ...(component.legacy ? { legacy: true as const } : {}),
       ...(component.imported ? { imported: true as const } : {}),
+      ...(oldComponent?.link || newComponent?.link
+        ? {
+            link: {
+              ...(oldComponent?.link ? { before: oldComponent.link } : {}),
+              ...(newComponent?.link ? { after: newComponent.link } : {}),
+            },
+          }
+        : {}),
       kind: !oldComponent ? "added" : !newComponent ? "removed" : "edited",
       beforeTokens: oldComponent?.estimatedTokens ?? null,
       afterTokens: newComponent?.estimatedTokens ?? null,
       deltaFiles: Number(Boolean(newComponent)) - Number(Boolean(oldComponent)),
-      deltaTokens: (newComponent?.estimatedTokens ?? 0) - (oldComponent?.estimatedTokens ?? 0),
+      deltaTokens: 0,
       ...(listed
         ? {
             listing: {
@@ -190,18 +208,20 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
           }
         : {}),
     });
+    rows.push({ before: oldComponent, after: newComponent });
   }
+  for (const [index, delta] of countedDeltas(rows, baseline.components, target.components).entries())
+    components[index]!.deltaTokens = delta;
   components.sort((a, b) => Math.abs(b.deltaTokens) - Math.abs(a.deltaTokens) || a.path.localeCompare(b.path));
 
   const listing = (revision: ComparedRevision) => {
     let tokens = 0;
     let manifests = 0;
     let unresolved = 0;
-    for (const component of revision.components) {
-      if (component.skill?.role !== "manifest") continue;
+    for (const { skill } of storedOnce(revision.components.filter(({ skill }) => skill?.role === "manifest"))) {
       manifests += 1;
-      tokens += component.skill.listing?.tokens ?? 0;
-      if (component.skill.listing?.status === "unresolved") unresolved += 1;
+      tokens += skill?.listing?.tokens ?? 0;
+      if (skill?.listing?.status === "unresolved") unresolved += 1;
     }
     return { tokens, manifests, unresolved };
   };
@@ -287,9 +307,9 @@ export function compareRevisions(baseline: ComparedRevision, target: ComparedRev
     afterTokens: target.estimatedTokens,
     deltaTokens,
     percentChange: baseline.estimatedTokens === 0 ? null : (deltaTokens / baseline.estimatedTokens) * 100,
-    beforeFiles: baseline.components.length,
-    afterFiles: target.components.length,
-    deltaFiles: target.components.length - baseline.components.length,
+    beforeFiles: onceBefore.length,
+    afterFiles: onceAfter.length,
+    deltaFiles: onceAfter.length - onceBefore.length,
     byProvider: groups((component) => component.provider),
     byCategory: groups((component) => component.category),
     skillListing: {

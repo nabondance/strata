@@ -123,6 +123,7 @@ export function expandRevisions(report: Report): RevisionSnapshot[] {
             root: component.skill.root,
             provider: component.provider,
             ...(component.readers ? { readers: component.readers } : {}),
+            ...(component.link ? { link: component.link } : {}),
             manifestPath: null,
             manifestEstimatedTokens: 0,
             listing: null,
@@ -139,6 +140,17 @@ export function expandRevisions(report: Report): RevisionSnapshot[] {
           group.resourceCount += 1;
           group.resourceBytes += component.bytes;
         }
+      }
+      for (const group of groups.values()) {
+        // A linked folder's resources are listed under the skill it leads to; beside a linked manifest are its own.
+        const { link } = group;
+        const target =
+          link && link.at !== group.manifestPath
+            ? groups.get(link.target.slice(0, link.target.lastIndexOf("/")))
+            : undefined;
+        if (!target) continue;
+        group.resourceCount = target.resourceCount;
+        group.resourceBytes = target.resourceBytes;
       }
       skillGroups = [...groups.values()].sort((a, b) => collator.compare(a.root, b.root));
     }

@@ -13,12 +13,13 @@ import { ContentPass } from "./content-pass.js";
 import { signed } from "./format.js";
 import { geminiSettingsPath } from "./gemini-settings.js";
 import { blobSizes, git, isPartialClone, listTree, resolveCommit } from "./git.js";
-import { ignoreMatcher } from "./ignore.js";
+import { type Ignored, ignoreMatcher } from "./ignore.js";
 import {
   byPath,
   distinctBlobs,
   measureBlobs,
   pluginCandidateFile,
+  realPath,
   summarize,
   TokenCounts,
   type TrackedFile,
@@ -36,6 +37,7 @@ import {
   ownUpFrontTokens,
   type UncountedReason,
 } from "./limits.js";
+import { treeLinks } from "./links.js";
 import { McpServerLists } from "./mcp-servers.js";
 import { createMeasurer, type Measurement } from "./measurement.js";
 import type { ClaudeImport, PluginCatalog, PluginState } from "./model.js";
@@ -74,9 +76,10 @@ function commitId(repo: string, revision: string, side: "Base" | "Head"): string
 }
 
 /**
- * The recognized files in a commit's tree, followed by the files Claude imports there that no path
- * rule recognizes, and the plugin packages `confirmed` by content. All of them are added to `pass`, which
- * import parsing hands what it reads. The tree already leaves out what `--ignore` matches.
+ * The recognized files in a commit's tree, followed by those Claude reaches through symlinks, the files
+ * it imports there that no path rule recognizes, and the plugin packages `confirmed` by content. All of them are added to `pass`, which
+ * import parsing hands what it reads. The tree already leaves out what `ignored` matches, but a link can
+ * give a file a path it matches.
  */
 function trackedFiles(
   repo: string,
@@ -85,10 +88,12 @@ function trackedFiles(
   pass: ContentPass,
   confirmed: ReadonlySet<string>,
   leftOut: ReadonlySet<string>,
+  ignored: Ignored,
 ): TrackedFile[] {
-  const recognized = tree.flatMap(({ mode, blob, path }) =>
+  const regular = tree.flatMap(({ mode, blob, path }) =>
     leftOut.has(path) ? [] : (trackedFile(mode, blob, path) ?? []),
   );
+  const recognized = [...regular, ...treeLinks(repo, tree, regular, ignored)];
   pass.add(recognized);
   const found = treeImports(repo, tree, recognized, imports, (blob, body) => pass.offer(blob, body));
   const packages = tree.flatMap(({ mode, blob, path }) => {
@@ -135,7 +140,7 @@ export interface UpFrontDelta {
 }
 
 export interface PullRequestDelta {
-  schemaVersion: 16;
+  schemaVersion: 17;
   base: string;
   head: string;
   /** The `--ignore` patterns, as given, when there were any: both trees leave out the paths they match. */
@@ -186,7 +191,9 @@ function readCommits(
   const leftOut = new Set(partial ? packages.map((file) => file.path) : []);
   const candidates = partial ? [] : packages.filter((file) => pluginCandidate(file.path));
   const confirmed = confirmedPackages(repo, candidates, undefined, pass);
-  const files = trees.map((tree, index) => trackedFiles(repo, tree, imports[index]!, pass, confirmed, leftOut));
+  const files = trees.map((tree, index) =>
+    trackedFiles(repo, tree, imports[index]!, pass, confirmed, leftOut, ignored),
+  );
   const packagesUnread = leftOut.size > 0 || (partial && files.flat().some((file) => isPluginPackageFile(file)));
   if (packagesUnread) onNotice?.(packagesLeftOutNotice);
   const sizes = blobSizes(repo, distinctBlobs(files.flat()));
@@ -210,7 +217,7 @@ function readCommits(
           measured.get(file.blob)!,
           undefined,
           listings.get(key),
-          imports[index]!.get(key),
+          imports[index]!.get(versionKey(realPath(file), file.blob)),
           rules.get(key),
           mcp.get(key),
           plugins.get(key),
@@ -235,7 +242,7 @@ function readCommits(
     ];
   });
   const delta: PullRequestDelta = {
-    schemaVersion: 16,
+    schemaVersion: 17,
     base: ids[0],
     head: ids[1],
     ...(ignore.length ? { ignore: [...ignore] } : {}),
@@ -350,14 +357,13 @@ export async function compareGitCommitsWithProviders(
   if (options.providerPlan.dryRun) return delta;
   const total = (index: number, provider: CountedProvider) => {
     const { snapshot, names } = snapshots[index]!;
-    return snapshot.reduce(
-      (sum, file) =>
-        sum +
-        (providerReads(file.classification, provider, names)
-          ? (counts.get(`${provider}\0${file.blob}`)?.tokens ?? 0)
-          : 0),
-      0,
+    // Each stored text once: a provider's count depends on the text alone, so any of its paths gives it.
+    const texts = new Map(
+      snapshot.flatMap((file) =>
+        providerReads(file.classification, provider, names) ? [[realPath(file), file.blob] as const] : [],
+      ),
     );
+    return [...texts.values()].reduce((sum, blob) => sum + (counts.get(`${provider}\0${blob}`)?.tokens ?? 0), 0);
   };
   // The provider's own count of what it keeps at session start, or null when it has none.
   const upFront = (index: number, measuredWith: ProviderMeasurementMetadata) => {
@@ -573,6 +579,33 @@ function pluginLines(delta: PullRequestDelta): string[] {
   return [parts.join(" "), ""];
 }
 
+/** The link a changed path went through: at the head, or at the base when it is gone. */
+const linkOf = ({ link }: ComponentDelta) => link?.after ?? link?.before;
+
+/** The changed files reached through symlinks, one entry per link, so a linked folder is not a row per file. */
+function linkLines(delta: PullRequestDelta): string[] {
+  const links = new Map<string, Map<string, number>>();
+  for (const component of delta.comparison.components) {
+    const link = linkOf(component);
+    if (!link) continue;
+    // A folder link leads to the folder that holds the same path inside it.
+    const inside = component.path.slice(link.at.length);
+    const to = inside && link.target.endsWith(inside) ? link.target.slice(0, -inside.length) : link.target;
+    const name = `${cell(link.at)} → ${cell(to)}`;
+    const kinds = links.get(name) ?? new Map<string, number>();
+    kinds.set(component.kind, (kinds.get(component.kind) ?? 0) + 1);
+    links.set(name, kinds);
+  }
+  if (!links.size) return [];
+  const shown = [...links]
+    .slice(0, 10)
+    .map(([name, kinds]) => `${name} (${[...kinds].map(([kind, files]) => `${files} ${kind}`).join(", ")})`);
+  return [
+    `Changed files Claude Code reaches through a symlink, each text counted once: ${shown.join("; ")}${links.size > 10 ? `; and ${links.size - 10} more symlinks` : ""}.`,
+    "",
+  ];
+}
+
 export function renderPullRequestDelta(delta: PullRequestDelta): string {
   const comparison = delta.comparison;
   const skills = comparison.skillListing;
@@ -586,7 +619,11 @@ export function renderPullRequestDelta(delta: PullRequestDelta): string {
           "",
         ]
       : [];
-  const listingColumn = comparison.components.some((component) => component.listing);
+  // A file in a linked folder that adds no text of its own is in the symlink line, not in the table.
+  const components = comparison.components.filter(
+    (component) => component.deltaTokens || (linkOf(component)?.at ?? component.path) === component.path,
+  );
+  const listingColumn = components.some((component) => component.listing);
   // Both sides listed: the token change; otherwise each side's state, such as a manifest added or hidden.
   const listingCell = (listing: ComparedListing | undefined) =>
     !listing
@@ -594,6 +631,10 @@ export function renderPullRequestDelta(delta: PullRequestDelta): string {
       : listing.before?.status === "listed" && listing.after?.status === "listed"
         ? ` ${signed(listing.deltaTokens)}`
         : ` ${listed(listing.before)} → ${listed(listing.after)}`;
+  const deltaCell = (component: ComponentDelta) => {
+    const link = linkOf(component);
+    return link && !component.deltaTokens ? `0 (same text as ${cell(link.target)})` : signed(component.deltaTokens);
+  };
   const lines = [
     "## Strata configuration delta",
     "",
@@ -610,6 +651,7 @@ export function renderPullRequestDelta(delta: PullRequestDelta): string {
     "",
     `Method: ${cell(delta.measurement.method)}. ${cell(delta.measurement.limitations)}`,
     "",
+    ...linkLines(delta),
     ...listingLine,
     ...mcpLines(delta),
     ...(delta.pluginPackagesLeftOut ? [packagesLeftOutNotice, ""] : []),
@@ -628,16 +670,16 @@ export function renderPullRequestDelta(delta: PullRequestDelta): string {
           "",
           listingColumn ? "| File | Change | Δ tokens | Δ listed |" : "| File | Change | Δ tokens |",
           listingColumn ? "| --- | --- | ---: | ---: |" : "| --- | --- | ---: |",
-          ...comparison.components
+          ...components
             .slice(0, 25)
             .map(
               (component) =>
-                `| ${cell(component.path)} | ${component.kind}${component.imported ? " (imported)" : ""} | ${signed(component.deltaTokens)} |${listingColumn ? `${listingCell(component.listing)} |` : ""}`,
+                `| ${cell(component.path)} | ${component.kind}${component.imported ? " (imported)" : ""} | ${deltaCell(component)} |${listingColumn ? `${listingCell(component.listing)} |` : ""}`,
             ),
         ]),
   ];
-  if (comparison.components.length > 25)
-    lines.push("", `${comparison.components.length - 25} more changed components omitted from this summary.`);
+  if (components.length > 25)
+    lines.push("", `${components.length - 25} more changed components omitted from this summary.`);
   lines.push(
     "",
     "Source text is not included. File paths and commit IDs are visible in this summary; a path move may appear as removal and addition.",

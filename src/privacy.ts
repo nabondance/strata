@@ -205,6 +205,10 @@ export function redactReport(report: Report): Report {
   for (const component of report.components) {
     paths.add(component.path);
     if (component.skill) paths.add(component.skill.root, false);
+    if (component.link) {
+      paths.add(component.link.at, component.link.at === component.path);
+      paths.add(component.link.target);
+    }
     for (const { target, symlinkTarget } of component.imports ?? []) {
       if (target !== null) paths.add(target);
       if (symlinkTarget !== undefined) paths.add(symlinkTarget);
@@ -250,6 +254,14 @@ export function redactReport(report: Report): Report {
   const components = report.components.map((component) => ({
     ...component,
     path: paths.get(component.path),
+    ...(component.link
+      ? {
+          link: {
+            at: paths.get(component.link.at, component.link.at === component.path),
+            target: paths.get(component.link.target),
+          },
+        }
+      : {}),
     blob: blobs.get(component.blob)!,
     ...(component.skill ? { skill: { ...component.skill, root: paths.get(component.skill.root, false) } } : {}),
     ...(component.mcp?.status === "listed"

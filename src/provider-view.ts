@@ -1,5 +1,6 @@
 import { type ContextFile, categories, type Provider } from "./adapters.js";
 import type { Component, RevisionSnapshot } from "./model.js";
+import { countedDeltas, storedOnce } from "./stored-once.js";
 
 export type ProviderView = "all" | Provider;
 
@@ -31,8 +32,9 @@ export function providerReads(
  * `providerReads`, and once in All. A settings change can bring a Gemini context file into or out
  * of the Gemini view without changing the file, and adding or removing the last Cursor or Copilot
  * file brings `AGENTS.md` and other files that tool reads for compatibility into or out of its view;
- * given the report's `table`, such a file is listed as added or removed. The HTML report embeds this
- * function's source, so it may use only its arguments, `categories`, and `providerReads`.
+ * given the report's `table`, such a file is listed as added or removed. A text the provider reaches by
+ * several paths counts once in the view's totals. The HTML report embeds this function's source, so it
+ * may use only its arguments, `categories`, `providerReads`, `storedOnce`, and `countedDeltas`.
  */
 export function viewRevision(
   revision: RevisionSnapshot,
@@ -83,52 +85,63 @@ export function viewRevision(
       },
     ]),
   ) as RevisionSnapshot["categoryTotals"];
-  for (const component of components) {
+  const once = storedOnce(components);
+  const listed = storedOnce(components.filter((component) => component.skill?.listing));
+  for (const component of once) {
     const total = categoryTotals[component.category];
     total.count += 1;
     total.bytes += component.bytes;
     total.estimatedTokens += component.estimatedTokens ?? 0;
     if (component.estimatedTokens === null) total.sourceOnlyCount += 1;
   }
+  const rows: Array<Parameters<typeof countedDeltas>[0][number]> = [];
+  const changes = [...revision.changes, ...flips()].flatMap((change) => {
+    const oldComponent = before.get(change.previousPath ?? change.path);
+    const newComponent = after.get(change.path);
+    const oldVisible = oldComponent && includes(oldComponent, previous);
+    const newVisible = newComponent && includes(newComponent, revision);
+    if (oldVisible || newVisible)
+      rows.push({ before: oldVisible ? oldComponent : undefined, after: newVisible ? newComponent : undefined });
+    if (oldVisible && newVisible) return [change];
+    if (oldVisible)
+      return [
+        {
+          kind: "removed" as const,
+          path: oldComponent.path,
+          previousTokens: oldComponent.estimatedTokens,
+          estimatedTokens: null,
+          deltaTokens: 0,
+          component: null,
+        },
+      ];
+    if (newVisible)
+      return [
+        {
+          kind: "added" as const,
+          path: newComponent.path,
+          previousTokens: null,
+          estimatedTokens: newComponent.estimatedTokens,
+          deltaTokens: 0,
+          component: change.component,
+        },
+      ];
+    return [];
+  });
+  const deltas = countedDeltas(
+    rows,
+    rows.length ? (previous?.components ?? []).filter((component) => includes(component, previous)) : [],
+    components,
+  );
   return {
     ...revision,
     components,
-    componentCount: components.length,
+    componentCount: once.length,
     skillGroups: revision.skillGroups.filter((group) => includes(group, revision)),
     categoryTotals,
-    estimatedTokens: components.reduce((sum, component) => sum + (component.estimatedTokens ?? 0), 0),
-    skillListingTokens: components.reduce((sum, component) => sum + (component.skill?.listing?.tokens ?? 0), 0),
-    skillListingUnresolved: components.filter((component) => component.skill?.listing?.status === "unresolved").length,
-    changes: [...revision.changes, ...flips()].flatMap((change) => {
-      const oldComponent = before.get(change.previousPath ?? change.path);
-      const newComponent = after.get(change.path);
-      const oldVisible = oldComponent && includes(oldComponent, previous);
-      const newVisible = newComponent && includes(newComponent, revision);
-      if (oldVisible && newVisible) return [change];
-      if (oldVisible)
-        return [
-          {
-            kind: "removed" as const,
-            path: oldComponent.path,
-            previousTokens: oldComponent.estimatedTokens,
-            estimatedTokens: null,
-            deltaTokens: -(oldComponent.estimatedTokens ?? 0),
-            component: null,
-          },
-        ];
-      if (newVisible)
-        return [
-          {
-            kind: "added" as const,
-            path: newComponent.path,
-            previousTokens: null,
-            estimatedTokens: newComponent.estimatedTokens,
-            deltaTokens: newComponent.estimatedTokens ?? 0,
-            component: change.component,
-          },
-        ];
-      return [];
-    }),
+    estimatedTokens: once.reduce((sum, component) => sum + (component.estimatedTokens ?? 0), 0),
+    skillListingTokens: listed.reduce((sum, component) => sum + (component.skill?.listing?.tokens ?? 0), 0),
+    skillListingUnresolved: listed.filter((component) => component.skill?.listing?.status === "unresolved").length,
+    changes: changes.map((change, index) => ({ ...change, deltaTokens: deltas[index]! })),
   };
 
   /** Unchanged files whose visibility a settings change flipped, as edits for the mapping above. */

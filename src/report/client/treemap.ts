@@ -8,7 +8,15 @@ export const treemapScript = `    // Gaps and the category header are in pixels,
       const root = $('treemap');
       const box = root.getBoundingClientRect();
       const frame = box.width > 0 && box.height > 0 ? { ...treemapFrame, width: box.width, height: box.height } : undefined;
-      const layout = layoutTreemap(viewRevisions[selected].components, frame);
+      // A text that symlinks give several paths gets one rectangle, whose hover line names the others.
+      const sized = storedOnce(viewRevisions[selected].components);
+      const layout = layoutTreemap(sized, frame);
+      const shownOnce = new Set(sized);
+      const linkedPaths = new Map();
+      for (const component of viewRevisions[selected].components) {
+        if (!component.link || shownOnce.has(component)) continue;
+        linkedPaths.set(component.link.target, [...(linkedPaths.get(component.link.target) ?? []), component.path]);
+      }
       const toPercent = (rect) => ({ x: rect.x / (frame?.width ?? 100) * 100, y: rect.y / (frame?.height ?? 100) * 100, width: rect.width / (frame?.width ?? 100) * 100, height: rect.height / (frame?.height ?? 100) * 100 });
       const place = (node, rect) => {
         node.style.left = rect.x + '%';
@@ -34,10 +42,15 @@ export const treemapScript = `    // Gaps and the category header are in pixels,
       treemapLabels = [];
       if (!layout.totalTokens) root.append(text('p', 'No instructional token estimates at this revision.', 'empty'));
       // A name another rectangle shares takes the folders that tell the two apart; a skill is named by its directory.
-      const labelled = layout.groups.flatMap((group) => group.leaves.map((leaf) => viewRevisions[selected].components[leaf.componentIndex]));
+      const labelled = layout.groups.flatMap((group) => group.leaves.map((leaf) => sized[leaf.componentIndex]));
       const names = treemapNames(labelled.map((component) => component.skill?.role === 'manifest' ? component.skill.root : component.path));
       const shorter = shorterTreemapNames(names);
       const leafNames = new Map(labelled.map((component, index) => [component, { label: names[index], shorter: shorter[index] }]));
+      const linkLabel = (component) => {
+        const others = linkedPaths.get(component.link?.target ?? component.path) ?? [];
+        const named = others.slice(0, 3).join(', ') + (others.length > 3 ? ' and ' + fmt(others.length - 3) + ' more' : '');
+        return (component.link ? ' · symlink to ' + component.link.target : '') + (others.length ? ' · also at ' + named + ' (symlink)' : '');
+      };
       for (const group of layout.groups) {
         // The category's block shows through as the band holding its name and the seams between its files.
         const block = text('div', '', 'treemap-group');
@@ -54,7 +67,7 @@ export const treemapScript = `    // Gaps and the category header are in pixels,
         root.append(block);
         drawnNow.set('category:' + group.category, block);
         for (const leaf of group.leaves) {
-          const component = viewRevisions[selected].components[leaf.componentIndex];
+          const component = sized[leaf.componentIndex];
           const share = toPercent(leaf);
           const button = text('button', '', 'treemap-leaf');
           button.type = 'button';
@@ -63,7 +76,7 @@ export const treemapScript = `    // Gaps and the category header are in pixels,
           button.style.color = inks[component.category];
           const change = changedHere.get(component.path);
           const changeLabel = !change ? '' : change.kind === 'added' ? ' · added at this revision' : change.kind === 'renamed' ? ' · renamed at this revision from ' + change.previousPath : ' · edited at this revision';
-          const detail = component.path + ' · ' + component.provider + ' / ' + categoryLabel(component) + ' · ' + fmt(leaf.estimatedTokens) + ' stored-text tokens' + listingLabel(component) + changeLabel;
+          const detail = component.path + ' · ' + component.provider + ' / ' + categoryLabel(component) + ' · ' + fmt(leaf.estimatedTokens) + ' stored-text tokens' + listingLabel(component) + changeLabel + linkLabel(component);
           button.setAttribute('aria-label', detail);
           if (change) {
             button.classList.add('changed');
