@@ -621,8 +621,11 @@ A skill manifest that a Claude import reaches is counted both as an up-front fil
 ### What the split does not resolve
 
 - sessions started in a subdirectory, which load that directory's files and its parents';
-- settings outside the repository, such as Claude Code's **Project instructions** setting that reads `AGENTS.md` beside `CLAUDE.md`, `claudeMdExcludes`, Codex's `project_doc_fallback_filenames`, and user, organization, or managed instructions;
+- settings, in a tracked `.claude/settings.json` or outside the repository, such as Claude Code's **Project instructions** setting that reads `AGENTS.md` beside `CLAUDE.md`, `claudeMdExcludes`, `skillOverrides`, `permissions.deny` rules for `Read` or `Skill`, Codex's `project_doc_fallback_filenames`, and user, organization, or managed instructions;
 - Codex's 32 KiB `project_doc_max_bytes` cap on instruction files;
+- Claude Code's size limits: it skips an instruction file over 4 MiB, and cuts a long path-scoped rule or nested `CLAUDE.md` that it loads later, at 40,000 to 200,000 characters depending on the model and context window;
+- text Claude Code removes before loading a file: frontmatter, and HTML comments that start a line. A root Claude file that holds nothing else, or only spaces, does not stop Claude Code from reading `AGENTS.md`, but Strata checks only that the file is not empty;
+- `paths` frontmatter in a file outside `.claude/rules` that a rule imports, which Claude Code then leaves out at the start;
 - which Copilot client is in use;
 - Copilot's `.claude/rules` and `.instructions.md` files whose `applyTo` matches every file;
 - the names and descriptions some tools list up front for commands and agents, which Strata does not measure;
