@@ -534,6 +534,12 @@ test("keeps packages exact through imports, renames, partial clones, and tool de
   assert.equal(classify(".github/hooks/gemini-extension.json").provider, "copilot");
   assert.equal(classify(".github/hooks/sub/gemini-extension.json").provider, "gemini");
   assert.equal(classify(".cursor/gemini-extension.json").provider, "cursor");
+  // An extension kept in Gemini's own folder is a package like any other.
+  assert.deepEqual(
+    classify(".gemini/extensions/foo/gemini-extension.json"),
+    classify("extensions/foo/gemini-extension.json"),
+  );
+  assert.equal(classify(".gemini/extensions/foo/gemini-extension.json").pluginPackage, true);
 
   // A plugin.json in an agent folder never makes a tool count as used, in a full or a partial clone.
   const agentFolder = syntheticRepo("strata-plugins-agent-folder-");

@@ -135,7 +135,8 @@ function pluginPackage(path: string, parts: string[]): Classification | null {
   const filename = parts.at(-1);
   if (filename === "gemini-extension.json") {
     // A file another tool's folder already gives a meaning, such as a Copilot hook, keeps it.
-    const owned = [codex, claude, gemini, cursor, copilot].some((adapter) => adapter(path, parts));
+    // Gemini's own folder does not: an extension stored there is still one.
+    const owned = [codex, claude, cursor, copilot].some((adapter) => adapter(path, parts));
     return owned ? null : package_("gemini");
   }
   if (path === ".agents/plugins/marketplace.json") return package_("codex");
