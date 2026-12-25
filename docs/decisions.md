@@ -538,7 +538,7 @@ The HTML report lists the servers in a collapsed panel that follows the provider
 
 Strata records what tracked files say about plugins for Claude Code, Codex, GitHub Copilot, Cursor, and Gemini CLI, and no more. The paths and evidence are in [the agent plugin study](plugin-study.md).
 
-Each file's `plugins` has a `status` of `listed`, with `name` and `state` for each entry, or `unresolved` when the file does not parse or its plugin fields do not have the documented shape. The states are:
+Each file's `plugins` has a `status` of `listed`, with `name` and `state` for each entry, or `unresolved` when the file does not parse or its plugin fields do not have the documented shape. A settings file is the exception: when its text holds none of the plugin keys and no `\u` escape that could hide one, it names no plugins and has no `plugins`, whether or not it parses. A settings file that never named a plugin is therefore not flagged when it breaks, but one emptied or cut off before its plugin keys counts as naming none, so a comparison lists its plugins as removed. The states are:
 
 - `defined`: a manifest names it. Nothing enables it. A Codex `.codex-plugin/plugin.json` beside a root `plugin.json` is an overlay of settings, so the root manifest alone gives the plugin's identity.
 - `skills-folder`: a manifest in Claude's root `.claude/skills`, which Claude Code loads unless it is turned off.
