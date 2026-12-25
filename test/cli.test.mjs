@@ -903,6 +903,35 @@ test("the Action writes the summary, then annotates and fails or warns on a pass
       /^::warning title=Strata context limit not applied::--limit-up-front-tokens 1 not applied to Claude Code/m,
     );
     assert.equal(uncounted.outputs["limit-result"], "none");
+    // Without an account or key, the log line and the warning on the pull request both name what is missing.
+    const bin = mkdtempSync(join(temp, "bin-"));
+    for (const name of ["ant", "gcloud"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const signedOut = { ANTHROPIC_API_KEY: "", GOOGLE_CLOUD_PROJECT: "", PATH: `${bin}:${process.env.PATH}` };
+    const keyless = run({
+      ...signedOut,
+      STRATA_PRECISE: "true",
+      STRATA_LIMIT_UP_FRONT_TOKENS: "claude=1",
+      STRATA_LIMIT_MEASUREMENT: "provider",
+    });
+    assert.equal(keyless.status, 0, keyless.stderr);
+    assert.equal(keyless.outputs["limit-result"], "none");
+    assert.match(keyless.stderr, /^Limit not applied: .*; ANTHROPIC_API_KEY is not set\.$/m);
+    assert.match(
+      keyless.stderr,
+      /^::warning title=Strata context limit not applied::.*; ANTHROPIC_API_KEY is not set\.$/m,
+    );
+    // `strata analyze` says the same.
+    const analyzed = spawnSync(
+      process.execPath,
+      [
+        ...["dist/cli.js", "analyze", repo, "--precise", "--no-cache", "--quiet", "--format", "json"],
+        ...["--limit-up-front-tokens", "claude=1", "--limit-measurement", "provider"],
+        ...["--output", join(temp, "report.json")],
+      ],
+      { encoding: "utf8", env: { ...process.env, ...signedOut } },
+    );
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.match(analyzed.stderr, /^Limit not applied: .*; ANTHROPIC_API_KEY is not set\.$/m);
     assert.equal(run({ STRATA_LIMIT_TOKENS: "100000", STRATA_LIMIT_MEASUREMENT: "provider" }).status, 2);
 
     // A real failure fails the step and writes no summary or outputs.

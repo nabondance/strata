@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
@@ -9,7 +19,7 @@ import { getEncoding } from "js-tiktoken";
 import { analyzeRepository } from "../dist/analyze.js";
 import { fileCountCache } from "../dist/count-cache.js";
 import { expandRevisions } from "../dist/expand.js";
-import { checkLimits, limitLines, limitMessages, limitResult } from "../dist/limits.js";
+import { checkLimits, limitAnnotations, limitLines, limitMessages, limitResult } from "../dist/limits.js";
 import { compareGitCommitsWithProviders, limitFigures, renderPullRequestDelta } from "../dist/pr-delta.js";
 import { defaultModels, installHints, resolvePrecisePlan } from "../dist/precise.js";
 import { redactReport } from "../dist/privacy.js";
@@ -909,8 +919,9 @@ test("a session-start limit without the agent's own count is not applied", async
       ],
     );
     assert.equal(limitResult(checks), "over");
-    assert.deepEqual(limitMessages(checks.filter(({ result }) => result === "no-count")), [
-      "Limit not applied: --limit-up-front-tokens 1 not applied to Claude Code: --limit-measurement provider needs Claude Code's own count, and its own count fell back to the byte estimate in this run, as the run's counting notes say.",
+    const unchecked = checks.filter(({ result }) => result === "no-count");
+    assert.deepEqual(limitMessages(unchecked, delta.providerMeasurements), [
+      "Limit not applied: --limit-up-front-tokens 1 not applied to Claude Code: --limit-measurement provider needs Claude Code's own count, and its own count fell back to the byte estimate in this run: no signed-in Anthropic account: run `ant auth login`; ANTHROPIC_API_KEY is not set.",
       "Limit not applied: --limit-up-front-tokens 1 not applied to Copilot: --limit-measurement provider needs Copilot's own count, and Strata has no count of its own for it.",
     ]);
     assert.match(
@@ -941,6 +952,63 @@ test("a session-start limit without the agent's own count is not applied", async
     assert.match(limitLines(claudeOnly)[0], /^The 1 limit set for this run was not applied\.$/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a limit switched off by a failed count says why, without a credential, path, or file text", async () => {
+  const text = "Private instructions about project Zephyr.\n";
+  const repo = fixture({ "CLAUDE.md": text });
+  const moved = `${repo}-moved`;
+  try {
+    const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const key = "anthropic-test-key";
+    const reasonWith = async (fetchImpl, run = cliStub({})) => {
+      const delta = await compareGitCommitsWithProviders(repo, head, head, {
+        providerPlan: resolvePrecisePlan({ env: { ...noKeys, ANTHROPIC_API_KEY: key }, run, fetchImpl }),
+      });
+      const checks = checkLimits(
+        [{ name: "limit-up-front-tokens", agent: "claude", value: 1 }],
+        limitFigures(delta, "provider"),
+      );
+      assert.deepEqual(
+        checks.map(({ result, uncounted }) => [result, uncounted]),
+        [["no-count", "estimate"]],
+      );
+      const [message] = limitMessages(checks, delta.providerMeasurements);
+      const [annotation] = limitAnnotations(checks, "error", delta.providerMeasurements);
+      const reason = message.split("fell back to the byte estimate in this run: ")[1];
+      assert.ok(annotation.startsWith("::warning title=Strata context limit not applied::"));
+      assert.ok(annotation.endsWith(reason), annotation);
+      const recorded = JSON.stringify(delta.providerMeasurements);
+      for (const secret of [key, "Zephyr", "CLAUDE.md", repo, head]) {
+        assert.ok(!message.includes(secret) && !recorded.includes(secret), secret);
+      }
+      return reason;
+    };
+    // The endpoint's error code is kept, but not its message, which could repeat what was sent.
+    const rejected = async (_url, init) =>
+      new Response(
+        JSON.stringify({ error: { type: "authentication_error", message: `bad key ${key}: ${init.body}` } }),
+        { status: 401 },
+      );
+    assert.equal(
+      await reasonWith(rejected, () => "missing"),
+      "the Anthropic CLI (`ant`) is not installed; ANTHROPIC_API_KEY failed: claude token count request failed with HTTP 401 (authentication_error: the credential was rejected).",
+    );
+    // Git's own message names the repository's path, so it is not repeated either.
+    const { fetchImpl } = countServer();
+    const vanishing = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      renameSync(repo, moved);
+      return response;
+    };
+    assert.equal(
+      await reasonWith(vanishing),
+      "no signed-in Anthropic account: run `ant auth login`; ANTHROPIC_API_KEY failed: a file version could not be read or counted.",
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(moved, { recursive: true, force: true });
   }
 });
 

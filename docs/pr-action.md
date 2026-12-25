@@ -221,7 +221,7 @@ By default, limits use the byte estimate, which can be well below a model's own 
 
 - `limit-up-front-tokens` and `limit-up-front-increase` then use each agent's own count of the files it keeps at session start, plus skill listings in the byte estimate. `limit-tokens` and `limit-increase` keep the estimate.
 - Codex is counted on the runner and needs neither `precise` nor a key.
-- A limit for an agent without its own count in the run is not applied: the step adds a warning and does not fail on it, and `limit-result` is `none` if no other limit was checked. This is the case on pull requests from forks, which receive no secrets, so Claude falls back to the estimate there. See [limits in an agent's own count](usage.md#limits-in-an-agents-own-count) for the other cases.
+- A limit for an agent without its own count in the run is not applied: the step adds a warning that says why, such as `ANTHROPIC_API_KEY is not set`, and does not fail on it, and `limit-result` is `none` if no other limit was checked. This is the case on pull requests from forks, which receive no secrets, so Claude falls back to the estimate there. See [limits in an agent's own count](usage.md#limits-in-an-agents-own-count) for the other cases.
 - `precise: 'true'` without `limit-measurement: provider` does not change what a limit checks: its totals cover every file a provider reads, not only what it keeps at session start. To keep the estimate and send no text on every run, set the limit from a ratio measured once, as described in [calibrating the estimate](usage.md#calibrating-the-estimate-instead).
 
 ## README image

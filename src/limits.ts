@@ -1,5 +1,6 @@
 import { signed } from "./format.js";
 import type { Component } from "./model.js";
+import type { ProviderMeasurementMetadata } from "./provider-count.js";
 import { type SessionProvider, sessionProviderNames, sessionProviders, type UpFrontContext } from "./up-front.js";
 
 /**
@@ -241,9 +242,25 @@ function share(check: LimitCheck): string {
 const uncountedWhy: Record<UncountedReason, string> = {
   none: "Strata has no count of its own for it",
   "not-counted": "it was not counted with its own tokens in this run; add --precise with a credential",
-  estimate: "its own count fell back to the byte estimate in this run, as the run's counting notes say",
+  estimate: "its own count fell back to the byte estimate in this run",
   partial: "a file it keeps at session start has no count of its own",
 };
+
+/** How a provider was counted in the run, as `providerMeasurements` records it. */
+export type RunMeasurement = Pick<ProviderMeasurementMetadata, "provider" | "fallbacks">;
+
+/**
+ * Why an agent's count fell back, such as ": ANTHROPIC_API_KEY is not set", from the reasons the run
+ * recorded. Those name a missing credential or a failed method, never a credential's value or file
+ * content. It leaves out how to install a missing CLI, and that no local tokenizer exists, which no
+ * one can act on.
+ */
+function fallbackWhy(agent: SessionProvider, measurements: readonly RunMeasurement[]): string {
+  const reasons = (measurements.find(({ provider }) => provider === agent)?.fallbacks ?? [])
+    .filter((reason) => !reason.startsWith("no local exact "))
+    .map((reason) => (reason.includes(" failed: ") ? reason : reason.split("; ")[0]!));
+  return reasons.length ? `: ${reasons.join("; ")}` : "";
+}
 
 interface LimitNote {
   over: boolean;
@@ -251,15 +268,16 @@ interface LimitNote {
 }
 
 /** What to say about each limit passed or applied to no agent; nothing for those within. */
-function limitNotes(checks: readonly LimitCheck[]): LimitNote[] {
+function limitNotes(checks: readonly LimitCheck[], measurements: readonly RunMeasurement[]): LimitNote[] {
   return checks.flatMap((check): LimitNote[] => {
     if (check.result === "within") return [];
     if (check.result === "no-count") {
       const agent = sessionProviderNames[check.agent!];
+      const why = `${uncountedWhy[check.uncounted!]}${check.uncounted === "estimate" ? fallbackWhy(check.agent!, measurements) : ""}`;
       return [
         {
           over: false,
-          text: `--${check.name} ${check.limit} not applied to ${agent}: --limit-measurement provider needs ${agent}'s own count, and ${uncountedWhy[check.uncounted!]}.`,
+          text: `--${check.name} ${check.limit} not applied to ${agent}: --limit-measurement provider needs ${agent}'s own count, and ${why}.`,
         },
       ];
     }
@@ -283,18 +301,27 @@ function limitNotes(checks: readonly LimitCheck[]): LimitNote[] {
   });
 }
 
-/** One line per limit that was passed or not applied, for the terminal. */
-export function limitMessages(checks: readonly LimitCheck[]): string[] {
-  return limitNotes(checks).map(({ over, text }) => `${over ? "Over limit" : "Limit not applied"}: ${text}`);
+/**
+ * One line per limit that was passed or not applied, for the terminal. With the run's
+ * `measurements`, a limit not applied because a count fell back also says why it did.
+ */
+export function limitMessages(checks: readonly LimitCheck[], measurements: readonly RunMeasurement[] = []): string[] {
+  return limitNotes(checks, measurements).map(
+    ({ over, text }) => `${over ? "Over limit" : "Limit not applied"}: ${text}`,
+  );
 }
 
 /**
  * The same notes as GitHub Actions workflow commands: an error, or a warning under `--on-limit warn`,
  * for each limit passed, and a warning for each limit not applied.
  */
-export function limitAnnotations(checks: readonly LimitCheck[], level: "error" | "warning"): string[] {
+export function limitAnnotations(
+  checks: readonly LimitCheck[],
+  level: "error" | "warning",
+  measurements: readonly RunMeasurement[] = [],
+): string[] {
   const command = (text: string) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-  return limitNotes(checks).map(({ over, text }) =>
+  return limitNotes(checks, measurements).map(({ over, text }) =>
     over
       ? `::${level} title=Strata context limit::${command(text)}`
       : `::warning title=Strata context limit not applied::${command(text)}`,

@@ -82,7 +82,7 @@ Each provider's metadata in the report records:
 - `accuracy`: `api-counted`, `encoding-exact`, or `estimate`.
 - `credential`: the source of the credential, never the credential itself.
 - `recipient`: the host that received text, when text left the machine.
-- `fallbacks`: the methods that were skipped or failed, and why.
+- `fallbacks`: the methods that were skipped or failed, and why. A reason is Strata's own wording, with at most an endpoint's HTTP status and error code: never a credential, a path, file content, or Git's own message.
 
 #### Request wrapper, retries, and cache
 
@@ -967,7 +967,7 @@ Limits are opt-in. Nothing is checked unless a limit is given, and none is set b
 - A run with a limit passed exits with status 3 after writing its full output. This is distinct from 1 (failure) and 2 (invalid command line).
 - `analyze` reports limits before `--open` opens the report. A failure after a limit was reported as passed, such as a viewer that fails to open, keeps status 3, so it cannot hide a passed limit.
 - `--on-limit warn` reports the same and exits with 0.
-- Each passed limit prints an `Over limit:` line on standard error, and each limit not applied a `Limit not applied:` line, also under `--quiet`.
+- Each passed limit prints an `Over limit:` line on standard error, and each limit not applied a `Limit not applied:` line, also under `--quiet`. When an agent's count fell back to the estimate, that line gives the reasons in the provider's `fallbacks`, without install instructions, because `strata diff` prints them nowhere else.
 - `--limit-annotations` adds a GitHub Actions workflow command for each `Over limit:` line (`error`, or `warning` under `--on-limit warn`) and a `warning` for each `Limit not applied:` line. They are built from the checks rather than from the text, with `%`, CR, and LF escaped.
 - A `--precise --dry-run` still takes the local measurement, so it checks limits and exits as a full run would.
 - `strata analyze` adds nothing to its report, whose schema is unchanged.

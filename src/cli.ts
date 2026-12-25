@@ -28,6 +28,7 @@ import {
   limitSummary,
   ownUpFrontTokens,
   parseLimits,
+  type RunMeasurement,
   type UncountedReason,
 } from "./limits.js";
 import type { Component, Report, Submodule } from "./model.js";
@@ -436,10 +437,15 @@ function limitArguments(
  * Report passed and unchecked limits on stderr, shown even with --quiet, with GitHub Actions
  * annotations when asked (the runner reads workflow commands from either stream), and set the exit status.
  */
-function reportLimits(checks: readonly LimitCheck[], options: LimitArguments): void {
-  for (const line of limitMessages(checks)) process.stderr.write(`${line}\n`);
+function reportLimits(
+  checks: readonly LimitCheck[],
+  options: LimitArguments,
+  measurements?: readonly RunMeasurement[],
+): void {
+  for (const line of limitMessages(checks, measurements)) process.stderr.write(`${line}\n`);
   if (options.annotations) {
-    for (const line of limitAnnotations(checks, options.fail ? "error" : "warning")) process.stderr.write(`${line}\n`);
+    for (const line of limitAnnotations(checks, options.fail ? "error" : "warning", measurements))
+      process.stderr.write(`${line}\n`);
   }
   if (options.fail && checks.some((check) => check.result === "over")) process.exitCode = overLimitStatus;
 }
@@ -618,7 +624,7 @@ async function analyze(args: string[]): Promise<void> {
   }
   if (checks) {
     say(limitSummary(checks));
-    reportLimits(checks, limits);
+    reportLimits(checks, limits, report.providerMeasurements);
   }
   if (report.shallow) process.stderr.write("Warning: shallow clone; earlier history is unavailable.\n");
   for (const line of submoduleNotes(report.submodules ?? [])) process.stderr.write(`Note: ${line}\n`);
@@ -792,7 +798,7 @@ async function diff(args: string[]): Promise<void> {
     // When standard output holds the delta itself, the path goes to standard error.
     (destination === null ? process.stderr : process.stdout).write(`JSON delta: ${jsonDestination}\n`);
   }
-  if (delta.limits) reportLimits(delta.limits, limits);
+  if (delta.limits) reportLimits(delta.limits, limits, delta.providerMeasurements);
 }
 
 function skill(args: string[]): void {
