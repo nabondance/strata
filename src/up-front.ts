@@ -26,9 +26,9 @@ export interface UpFrontContext {
   fileTokens: number;
   /** Of `files`, those measured in source bytes only, whose text is not counted. */
   sourceOnly: number;
-  /** Listed tokens of the skill manifests the provider reads; never part of `fileTokens`. */
+  /** Listed tokens of the skill manifests the provider lists at the root; never part of `fileTokens`. */
   listingTokens: number;
-  /** Skill manifests the provider reads whose listing is unresolved and left out of `listingTokens`. */
+  /** Of those manifests, the ones whose listing is unresolved and left out of `listingTokens`. */
   listingUnresolved: number;
   /** `fileTokens` plus `listingTokens`: the stored text listed up front. */
   tokens: number;
@@ -39,7 +39,8 @@ export interface UpFrontContext {
   onDemandTokens: number;
   /**
    * Root files the provider reads by convention but skips by default at this revision: `AGENTS.md`
-   * beside a root Claude file for Claude Code, or beside a non-empty `AGENTS.override.md` for Codex.
+   * and `.claude/AGENTS.md` beside a non-empty root Claude file for Claude Code, or `AGENTS.md`
+   * beside a non-empty `AGENTS.override.md` for Codex.
    */
   skipped: number;
   /** Stored-text tokens of `skipped`. */
@@ -51,16 +52,18 @@ export interface UpFrontContext {
 /**
  * Split what a provider reads at one revision into the stored text it keeps from the start of a
  * session at the repository root and the rest. Up front are the root instruction files labeled
- * `upFront: "listed"` that the provider reads by `providerReads`, its own root rules labeled the
- * same way, and, for Claude, every file reached by `@path` imports from those, plus the listings
- * of the skill manifests it reads. Two defaults decide between root files: Claude Code reads
- * `AGENTS.md` only without a root `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md`, and Codex
- * reads a non-empty `AGENTS.override.md` instead of `AGENTS.md`. Everything else the provider reads
- * is on demand: nested instructions, path-scoped rules, skill manifests, commands, agents, and
- * memory, except the root `AGENTS.md` those defaults skip, counted in `skipped`. Claude keeps a
- * file its imports reach even when another tool owns it, so its up-front files can include one
- * the Claude view does not list. Labels decide this, not paths, so a shareable report gives the same answer. The HTML
- * report embeds this function's source, so it may use only its arguments, `providerReads`, and
+ * `upFront: "listed"` that the provider reads by `providerReads` (`.claude/AGENTS.md` for Claude
+ * only), its own root rules labeled the same way, and, for Claude, every file reached by `@path`
+ * imports from those and from its path-scoped root rules, plus the listings of the skill manifests
+ * it reads, for Claude those in the root `.claude/skills` only. Two defaults decide between root
+ * files: Claude Code reads `AGENTS.md` only without a non-empty root `CLAUDE.md`,
+ * `.claude/CLAUDE.md`, or `CLAUDE.local.md`, and Codex reads a non-empty `AGENTS.override.md`
+ * instead of `AGENTS.md`. Everything else the provider reads is on demand: nested instructions,
+ * path-scoped rules, skill manifests, commands, agents, and memory, except the root files those
+ * defaults skip, counted in `skipped`. Claude keeps a file its imports reach even when another tool
+ * owns it, so its up-front files can include one the Claude view does not list. Only labels and
+ * folder names a shareable report keeps decide this, so such a report gives the same answer. The
+ * HTML report embeds this function's source, so it may use only its arguments, `providerReads`, and
  * `importLinks`.
  */
 export function upFrontContext(
@@ -77,21 +80,36 @@ export function upFrontContext(
       component.provider === "claude" &&
       component.category === "instructions" &&
       component.upFront === "listed" &&
+      component.bytes > 0 &&
       !component.imported,
   );
   const override = reads.some(
     (component) => component.provider === "codex" && component.upFront === "listed" && component.bytes > 0,
   );
+  // The other tools that read `AGENTS.md` do not look in `.claude` at the start of a session.
+  const listed = (component: Component) =>
+    component.upFront === "listed" && (provider === "claude" || component.path !== ".claude/AGENTS.md");
   const skip = (component: Component) =>
-    component.upFront === "listed" &&
+    listed(component) &&
     component.contextFile === "agents-md" &&
     ((provider === "claude" && claudeRoot) || (provider === "codex" && override));
-  const direct = reads.filter((component) => component.upFront === "listed" && counts(component) && !skip(component));
+  const direct = reads.filter((component) => listed(component) && counts(component) && !skip(component));
   const kept = new Set(direct.map((component) => component.path));
   if (provider === "claude") {
-    for (const link of importLinks(components, direct)) {
-      if (link.status === "resolved" && link.target !== null) kept.add(link.target);
-    }
+    const rules = reads.filter(
+      (component) => component.category === "rules" && component.path.startsWith(".claude/rules/"),
+    );
+    const scoped = new Set(rules.filter((rule) => !listed(rule)).map((rule) => rule.path));
+    const load = (roots: Component[], left?: Set<string>) => {
+      for (const { target, status } of importLinks(components, roots)) {
+        if (status === "resolved" && target !== null && !left?.has(target)) kept.add(target);
+      }
+    };
+    // Claude Code loads the imports of every root rule at launch, a path-scoped one's too. The
+    // path-scoped rule itself it loads only when a chain from an instruction file reaches it, not
+    // from a rule, nor from `CLAUDE.local.md`, which it opens after the rules.
+    load(direct.filter((component) => component.category !== "rules" && component.path !== "CLAUDE.local.md"));
+    load([...direct, ...rules], scoped);
   }
   // An import loads its target whoever owns it, so Claude keeps another tool's file it imports.
   const files = (provider === "claude" ? components : reads).filter((component) => kept.has(component.path));
@@ -103,7 +121,9 @@ export function upFrontContext(
   let skipped = 0;
   let skippedTokens = 0;
   for (const component of reads) {
-    if (component.skill?.role === "manifest") {
+    // Claude Code lists a skill in a nested `.claude/skills` only once it works in that folder.
+    const lists = provider !== "claude" || component.skill?.root.startsWith(".claude/skills/");
+    if (component.skill?.role === "manifest" && lists) {
       listingTokens += component.skill.listing?.tokens ?? 0;
       if (component.skill.listing?.status === "unresolved") listingUnresolved += 1;
     }

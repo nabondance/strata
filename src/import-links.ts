@@ -24,65 +24,89 @@ export interface ImportLink {
   symlink?: string;
 }
 
-type Importing = Pick<Component, "path" | "contextFile" | "importRoot" | "imports">;
+type Importing = Pick<Component, "path" | "contextFile" | "importRoot" | "imports"> & {
+  category?: Component["category"];
+};
 
 /**
- * The `@path` imports Claude Code follows from a revision's inventory. Expansion starts at each
- * `CLAUDE.md` and `CLAUDE.local.md` (marked `importRoot`) and follows
- * imports to the files present, by the shortest chain, up to four hops; then it starts again at each
- * `AGENTS.md` (`agents-md` context file) those chains did not reach. A file reached in four hops is
- * loaded, but its own imports are not: those are `depth-limit`. An import of a path no file in the
- * inventory has is `missing`, unless the path is a symlink whose `symlinkTarget` the inventory has,
- * which it then reaches; one outside the repository is `external`. Labels decide the roots,
- * not paths, so a shareable report gives the same edges. Given `roots`, expansion starts only at
- * those of them that are import roots, in the same order. The HTML report embeds this function's
- * source, so it must stay self-contained.
+ * The `@path` imports Claude Code follows from a revision's inventory. Expansion follows imports to
+ * the files present, by the shortest chain, up to four hops, and expands each file once. It starts at
+ * each `CLAUDE.md` (marked `importRoot`), then at each Claude rule, then at each `CLAUDE.local.md`,
+ * in the order Claude Code opens them. It starts apart at each `AGENTS.md` (`agents-md` context file)
+ * that no `CLAUDE.md` or `CLAUDE.local.md` chain reaches; a file both expansions reach keeps the
+ * shorter chain. A file reached in four hops is loaded, but its own imports are not: those are
+ * `depth-limit`. An import of a path no file in the inventory has is `missing`, unless the path is a
+ * symlink whose `symlinkTarget` the inventory has, which it then reaches; one outside the repository
+ * is `external`. Labels and the file names a shareable report keeps decide the roots, so such a report
+ * gives the same edges. Given `roots`, expansion starts only at those of them that are import roots,
+ * in the same order. The HTML report embeds this function's source, so it must stay self-contained.
  */
 export function importLinks(components: readonly Importing[], roots?: readonly Importing[]): ImportLink[] {
   const maxHops = 4;
   const byPath = new Map(components.map((component) => [component.path, component]));
-  const hops = new Map<string, number>();
-  const queue: Importing[] = [];
-  const links: ImportLink[] = [];
-  const expand = (roots: Importing[]) => {
-    const start = queue.length;
-    for (const root of roots) {
-      if (hops.has(root.path)) continue;
-      hops.set(root.path, 0);
-      queue.push(root);
-    }
-    for (let index = start; index < queue.length; index += 1) {
-      const source = queue[index]!;
-      const hop = hops.get(source.path)! + 1;
-      for (const { line, target, external, symlinkTarget } of source.imports ?? []) {
-        const direct = target === null ? undefined : byPath.get(target);
-        // A path that was a symlink somewhere in the history leads to its file wherever the path has none.
-        const linked = direct || symlinkTarget === undefined ? undefined : byPath.get(symlinkTarget);
-        const reached = direct ?? linked;
-        // Claude Code does not expand a file past the limit at all, so even its external imports are `depth-limit`.
-        const status: ImportStatus =
-          hop > maxHops ? "depth-limit" : external ? "external" : reached ? "resolved" : "missing";
-        links.push({
-          kind: "links to",
-          evidence: "claude-import",
-          source: source.path,
-          line,
-          target: linked ? symlinkTarget! : target,
-          hop,
-          status,
-          ...(external ? { external } : {}),
-          ...(linked ? { symlink: target! } : {}),
-        });
-        if (status === "resolved" && reached && !hops.has(reached.path)) {
-          hops.set(reached.path, hop);
-          queue.push(reached);
+  const find = ({ target, symlinkTarget }: NonNullable<Importing["imports"]>[number]) => {
+    const direct = target === null ? undefined : byPath.get(target);
+    // A path that was a symlink somewhere in the history leads to its file wherever the path has none.
+    const linked = direct || symlinkTarget === undefined ? undefined : byPath.get(symlinkTarget);
+    return { reached: direct ?? linked, linked };
+  };
+  /** Hops from the nearest start to each file reached, taking each group of starts after the one before. */
+  const reach = (...groups: Importing[][]) => {
+    const hops = new Map<string, number>();
+    for (const group of groups) {
+      const queue: Importing[] = [];
+      const visit = (component: Importing, hop: number) => {
+        if (hops.has(component.path)) return;
+        hops.set(component.path, hop);
+        queue.push(component);
+      };
+      for (const start of group) visit(start, 0);
+      // The queue grows while it is read.
+      for (const source of queue) {
+        const hop = hops.get(source.path)! + 1;
+        if (hop > maxHops) continue;
+        for (const entry of source.imports ?? []) {
+          const { reached } = find(entry);
+          if (reached) visit(reached, hop);
         }
       }
     }
+    return hops;
   };
-  // `AGENTS.md` starts a chain only when no `CLAUDE.md` chain reaches it; one that is imported is a hop on that chain.
-  const starts = roots ?? components;
-  expand(starts.filter((component) => component.importRoot && component.contextFile !== "agents-md"));
-  expand(starts.filter((component) => component.importRoot && component.contextFile === "agents-md"));
+  const starts = (roots ?? components).filter((component) => component.importRoot);
+  const agents = starts.filter((component) => component.contextFile === "agents-md");
+  const rules = starts.filter((component) => component.category === "rules");
+  const memory = starts.filter((component) => component.contextFile !== "agents-md" && component.category !== "rules");
+  const isLocal = ({ path }: Importing) => path === "CLAUDE.local.md" || path.endsWith("/CLAUDE.local.md");
+  const shared = memory.filter((component) => !isLocal(component));
+  const local = memory.filter(isLocal);
+  const hops = reach(shared, rules, local);
+  // One that `CLAUDE.md` imports is a hop on that chain and starts none; a rule's import does not stop it.
+  const claimed = agents.length ? reach(shared, local) : hops;
+  for (const [path, hop] of reach(agents.filter(({ path }) => !claimed.has(path)))) {
+    if (hop < (hops.get(path) ?? Infinity)) hops.set(path, hop);
+  }
+  const links: ImportLink[] = [];
+  for (const [path, distance] of hops) {
+    const hop = distance + 1;
+    for (const entry of byPath.get(path)?.imports ?? []) {
+      const { line, target, external, symlinkTarget } = entry;
+      const { reached, linked } = find(entry);
+      // Claude Code does not expand a file past the limit at all, so even its external imports are `depth-limit`.
+      const status: ImportStatus =
+        hop > maxHops ? "depth-limit" : external ? "external" : reached ? "resolved" : "missing";
+      links.push({
+        kind: "links to",
+        evidence: "claude-import",
+        source: path,
+        line,
+        target: linked ? symlinkTarget! : target,
+        hop,
+        status,
+        ...(external ? { external } : {}),
+        ...(linked ? { symlink: target! } : {}),
+      });
+    }
+  }
   return links;
 }
