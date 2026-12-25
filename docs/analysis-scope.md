@@ -246,11 +246,13 @@ Claude Code expands `@path` imports in the instruction files it loads. The file 
 Strata reads an import where Claude Code reads one:
 
 - The `@` is at the start of a line or after whitespace.
-- The path runs to the next whitespace. A backslash before a space keeps that space in the path, and a `#` fragment is removed.
-- Trailing punctuation is removed: `.`, `,`, `:`, `;`, `!`, `?`, and quotes, and a closing `)`, `]`, or `}` that the path does not open. So `- @styleguides/DOC.md: Pages` names `styleguides/DOC.md`, and `(@a.md, @b.md)` names `b.md`, while `@docs/file(1).md` keeps its bracket. This is Strata's reading: Claude Code does not document how it ends a path.
+- The path runs to the next whitespace, or to the markup that closes the text around it: an HTML tag, the `]` of a link, or the `*` or `_` that ends emphasis. So `**see @a.md**` and `[see @a.md](url)` name `a.md`, while `@src/__tests__/a.md` names no file, because Markdown reads `__tests__` as bold. A backslash before a space keeps that space in the path, and a `#` fragment is removed.
+- Trailing punctuation is removed: `.`, `,`, `:`, `;`, `!`, and `?`, and a closing `)`, `]`, or `}` that the path does not open. So `- @styleguides/DOC.md: Pages` names `styleguides/DOC.md`, and `(@a.md, @b.md)` names `b.md`, while `@docs/file(1).md` keeps its bracket. A quote is kept, so `"see @a.md"` names no file. This is Strata's reading: Claude Code does not document how it ends a path, and this agrees with version 2.1.358 in the cases compared.
 - The path must start with `./`, `~/`, `/`, or a letter, digit, `.`, `_`, or `-`. A quoted path is not an import.
-- Imports inside fenced code blocks, code spans, and HTML comments are skipped. An HTML comment that starts a line is a block that runs to the end of the line that closes it, or to the end of the file. A comment inside a paragraph is inline, and a `<!--` that its paragraph never closes is literal text.
-- Strata reads Markdown structure only that far: an indented code block is read as text, and an `@` directly after emphasis or a link bracket is not an import.
+- Imports inside frontmatter, fenced code blocks, code spans, HTML blocks, and HTML comments are skipped.
+  - An HTML block starts at a line that begins with a block tag such as `<details>`, or at a line outside a paragraph that holds only a tag, such as `<important>`. It runs to the next blank line, so a blank line after the opening tag lets the import below it be read. A block that starts with `<pre>`, `<script>`, `<style>`, or `<textarea>` runs to the closing tag instead.
+  - An HTML comment that starts a line is a block that runs to its `-->`, or to the end of the file. The rest of the closing line is read as plain text. A comment inside a paragraph is inline, and a `<!--` that its paragraph never closes is literal text.
+- Strata reads Markdown structure only that far: an indented code block is read as text, and an `@` directly after the markup that opens emphasis or a link is not an import.
 
 ### Depth limit and unresolved imports
 

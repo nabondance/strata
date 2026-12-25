@@ -14,21 +14,64 @@ export const maxImportHops = 4;
 const importPattern = /(?:^|\s)@((?:[^\s\\]|\\ )+)/g;
 const fence = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 
-/** Blank fenced code blocks, HTML comments, and code spans, keeping line breaks so lines still count. */
+// Frontmatter ends at the next `---`, wherever that is.
+const frontmatter = /^---[^\S\n]*\n[\s\S]*?---/;
+
+const attributes = /(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*/.source;
+const tag = `<(?:/[a-z][\\w-]*|[a-z][\\w-]*${attributes}\\s*/?)\\s*>`;
+const blockTags =
+  "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|" +
+  "fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|" +
+  "menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|" +
+  "tr|track|ul";
+/**
+ * A line that can start an HTML block, inside a list item or not: one that begins with a tag whose
+ * content is raw text (the second group), with a block tag, or that holds one other tag and nothing
+ * else (the third group), which starts a block only where it does not continue a paragraph.
+ */
+const htmlStart = new RegExp(
+  `^([ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*)` +
+    `(?:<(pre|script|style|textarea)(?=[\\s>]|$)|</?(?:${blockTags})(?=[\\s/>]|$)|(${tag})\\s*$)`,
+  "i",
+);
+const listItem = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]/;
+/** A blank line, heading, rule, or list item: a line after which a tag starts a block. */
+const notParagraph = /^[ \t]*(?:$|#{1,6}(?:[ \t]|$)|([-=*_])\1{2,}[ \t]*$|(?:[-*+]|\d+[.)])[ \t])/;
+
+/**
+ * Blank frontmatter, fenced code blocks, HTML blocks and comments, code spans, and the markup that
+ * closes emphasis or a link, keeping line breaks so lines still count.
+ */
 function visibleText(text: string): string[] {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const lines = text
+    .replace(/^\uFEFF/, "")
+    .replace(frontmatter, (block) => block.replace(/[^\n]/g, ""))
+    .split(/\r?\n/);
   let open: string | null = null;
-  // A comment that starts a line is an HTML block, which runs to the end of the line holding `-->`,
-  // or to the end of the file. A comment inside a paragraph is inline; see `blankInline`.
-  let block = false;
-  const visible = lines.map((line) => {
-    if (block) {
-      if (line.includes("-->")) block = false;
-      return "";
+  // An HTML block runs to the line that `end` matches, or to a list item left of its first tag.
+  let html: { end: RegExp; column: number } | null = null;
+  // A comment that starts a line runs to its `-->`, or to the end of the file. Claude Code reads the
+  // rest of that line as plain text, without Markdown. A comment inside a paragraph is inline; see
+  // `blankInline`.
+  let comment = false;
+  const afterComment = new Map<number, string>();
+  const visible: string[] = [];
+  const visibleLine = (line: string): string => {
+    if (html) {
+      const item = listItem.exec(line);
+      const left = item !== null && item[1]!.length < html.column;
+      if (left || html.end.test(line)) html = null;
+      if (!left) return "";
     }
     if (open !== null) {
       const close = fence.exec(line);
       if (close && close[1]![0] === open[0] && close[1]!.length >= open.length && !close[2]!.trim()) open = null;
+      return "";
+    }
+    if (comment || /^ {0,3}<!--/.test(line)) {
+      const close = line.indexOf("-->", comment ? 0 : line.indexOf("<!--") + 4);
+      comment = close < 0;
+      if (!comment) afterComment.set(visible.length, line.slice(close + 3).replace(/<!--(?:(?!<!--).)*?-->/g, ""));
       return "";
     }
     const start = fence.exec(line);
@@ -37,14 +80,22 @@ function visibleText(text: string): string[] {
       open = start[1]!;
       return "";
     }
-    if (/^ {0,3}<!--/.test(line)) {
-      block = !line.slice(line.indexOf("<!--") + 4).includes("-->");
+    const block = htmlStart.exec(line);
+    if (block && (!block[3] || block[1] || notParagraph.test(visible.at(-1) ?? ""))) {
+      const end = block[2] ? new RegExp(`</${block[2]}>`, "i") : /^[ \t]*$/;
+      if (!end.test(line)) html = { end, column: block[1]!.length };
       return "";
     }
     return line;
-  });
+  };
+  for (const line of lines) visible.push(visibleLine(line));
   const paragraphs = visible.join("\n").split(/(\n[ \t]*\n)/);
-  return paragraphs.map(blankInline).join("").split("\n");
+  const output = paragraphs
+    .map((paragraph) => blankClosers(blankInline(paragraph)))
+    .join("")
+    .split("\n");
+  for (const [index, rest] of afterComment) output[index] = rest;
+  return output;
 }
 
 /**
@@ -100,6 +151,43 @@ function blankInline(paragraph: string): string {
   }
 }
 
+const inlineTag = new RegExp(`<(?=${tag.slice(1)})`, "gi");
+// A link's text and `]`, before its destination and optional title. An image has a `!` first.
+const linkText = /(!?\[[^[\]]*)\](?=\((?:[^\s()]|\([^\s()]*\))*(?:\s+["'][^()]*)?\))/g;
+// Runs of `*` and `_`, and the line breaks before a heading or list item, which emphasis cannot cross.
+const emphasis = /\n(?=[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t])|(?<!\\)([*_])\1*/g;
+const word = /[\p{L}\p{N}]/u;
+
+/**
+ * Put a space where markup ends the text before it: at an HTML tag, at the `]` of a link, and at the
+ * `*` or `_` that closes emphasis. Claude Code looks for imports in the text Markdown leaves, so
+ * `**see @a.md**` names `a.md`. Unmatched markup is literal, and markup that opens is kept: an `@`
+ * right after it is not read as an import.
+ */
+function blankClosers(paragraph: string): string {
+  const text = paragraph
+    .replace(linkText, (match, before: string) => (before[0] === "!" ? match : `${before} `))
+    .replace(inlineTag, " ");
+  const opened: Record<string, number> = { "*": 0, _: 0 };
+  return text.replace(emphasis, (run, mark: string | undefined, offset: number) => {
+    if (mark === undefined) {
+      opened["*"] = 0;
+      opened._ = 0;
+      return run;
+    }
+    const [before, after] = [text[offset - 1] ?? " ", text[offset + run.length] ?? " "];
+    // A run closes after text and opens before it; between two letters, `_` does neither.
+    const closes = word.test(before) ? mark === "*" || !word.test(after) : /\S/.test(before) && !word.test(after);
+    const opens = word.test(after) ? mark === "*" || !word.test(before) : /\S/.test(after) && !word.test(before);
+    if (closes && opened[mark]!) {
+      opened[mark] = Math.max(0, opened[mark]! - run.length);
+      return " ".repeat(run.length);
+    }
+    if (opens) opened[mark]! += run.length;
+    return run;
+  });
+}
+
 const openers: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 
 /** Whether `text` opens as many `opener` brackets as it closes with `closer`. */
@@ -108,27 +196,29 @@ const balanced = (text: string, opener: string, closer: string) =>
 
 /**
  * A path without the punctuation that ends its sentence or clause: trailing `.`, `,`, `:`, `;`, `!`,
- * `?`, and quotes, and a closing `)`, `]`, or `}` that the path itself does not open, as in
- * `(@a.md, @b.md)`. Claude Code's tokenizing is not published, so this is Strata's reading: a path
- * that really ends in one of these characters is read without it.
+ * and `?`, and a closing `)`, `]`, or `}` that the path itself does not open, as in
+ * `(@a.md, @b.md)`. A quote stays, as in Claude Code, so `"see @a.md"` names no file. Claude Code's
+ * tokenizing is not published, so this is Strata's reading: a path that really ends in one of these
+ * characters is read without it.
  */
 function trimPunctuation(path: string): string {
   let end = path.length;
   for (; end > 0; end -= 1) {
     const last = path[end - 1]!;
     const opener = openers[last];
-    if (opener === undefined ? !".,:;!?\"'".includes(last) : balanced(path.slice(0, end), opener, last)) break;
+    if (opener === undefined ? !".,:;!?".includes(last) : balanced(path.slice(0, end), opener, last)) break;
   }
   return path.slice(0, end);
 }
 
 /**
- * The `@path` imports in a Markdown file, in source order, as Claude Code reads them: outside fenced
- * code blocks, code spans, and HTML comments, with `#` fragments and trailing punctuation removed
- * (see `trimPunctuation`) and `\ ` read as a space. A path must start with `./`, `~/`, `/`, or a
- * letter, digit, `.`, `_`, or `-`, so a quoted path or a second `@` is not an import. Strata reads
- * Markdown structure only this far: indented code blocks are read as text, and an `@` directly after
- * emphasis or a link bracket is not an import.
+ * The `@path` imports in a Markdown file, in source order, as Claude Code reads them: outside
+ * frontmatter, fenced code blocks, code spans, and HTML blocks and comments, with closing markup (see
+ * `blankClosers`), `#` fragments, and trailing punctuation (see `trimPunctuation`) removed and `\ `
+ * read as a space. A path must start with `./`, `~/`, `/`, or a letter, digit, `.`, `_`, or `-`, so a
+ * quoted path or a second `@` is not an import. Strata reads Markdown structure only this far:
+ * indented code blocks are read as text, and an `@` directly after an HTML tag or the markup that
+ * opens emphasis or a link is not an import.
  */
 export function importPaths(text: string): Array<{ path: string; line: number }> {
   const found: Array<{ path: string; line: number }> = [];

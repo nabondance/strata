@@ -49,6 +49,8 @@ test("reads @path imports where Claude Code does, outside code and comments", ()
     { path: "docs/git.md", line: 4 },
     { path: "./local.md", line: 4 },
     { path: "after-span.md", line: 6 },
+    // A comment that starts a line ends at its `-->`; the rest of that line is text.
+    { path: "after-comment.md", line: 15 },
     { path: "open-tick.md", line: 16 },
     { path: "~/.claude/personal.md", line: 17 },
     { path: "/etc/absolute.md", line: 17 },
@@ -92,8 +94,9 @@ test("reads an import's path without the punctuation that ends its sentence or l
     { path: "b.md", line: 3 },
     { path: "c.md", line: 3 },
     { path: "d.md", line: 3 },
-    { path: "q.md", line: 4 },
-    { path: "s.md", line: 4 },
+    // A quote is part of the path, as in Claude Code, so these name no file.
+    { path: 'q.md"', line: 4 },
+    { path: "s.md'", line: 4 },
     { path: "docs/file(1).md", line: 5 },
     { path: "docs/list[0].md", line: 5 },
     { path: "odd(.md)", line: 5 },
@@ -103,6 +106,65 @@ test("reads an import's path without the punctuation that ends its sentence or l
   assert.deepEqual(readImports("# @mastra/server CLAUDE.md\n", "packages/server/CLAUDE.md"), [
     { line: 1, target: "packages/server/mastra/server" },
   ]);
+});
+
+const paths = (text) => importPaths(text).map(({ path }) => path);
+
+test("reads no import in frontmatter or an HTML block", () => {
+  // Frontmatter ends at the next `---`; without one, or below the first line, there is none.
+  assert.deepEqual(importPaths("---\nx: @a.md\n---\n@b.md"), [{ path: "b.md", line: 4 }]);
+  assert.deepEqual(paths("\uFEFF--- \r\nx: @a.md\r\n---\r\n@b.md"), ["b.md"]);
+  assert.deepEqual(paths("---\nx: @a.md\n\n@b.md"), ["a.md", "b.md"]);
+  assert.deepEqual(paths("\n---\nx: @a.md\n---"), ["a.md"]);
+  // A block that starts with a tag ends at the next blank line.
+  for (const block of ["<important>\n@a.md\n</important>", '<my-rule id="x">\n- @a.md', "</note>\n@a.md", "<T>\n@a.md"])
+    assert.deepEqual(importPaths(`${block}\n@b.md\n\n@c.md`), [{ path: "c.md", line: block.split("\n").length + 3 }]);
+  assert.deepEqual(paths("<important>\n\n@a.md\n\n</important>"), ["a.md"]);
+  // A block tag starts one with text on its line or below a paragraph; another tag needs neither.
+  assert.deepEqual(paths("<div>see @a.md</div>"), []);
+  assert.deepEqual(paths("text\n<details>\n@a.md"), []);
+  assert.deepEqual(paths("<important>see @a.md now</important>"), ["a.md"]);
+  assert.deepEqual(paths("text\n<important>\n@a.md"), ["a.md"]);
+  assert.deepEqual(paths("# Title\n<important>\n@a.md"), []);
+  assert.deepEqual(paths("<https://example.com>\n@a.md\n<your name, please>\n@b.md"), ["a.md", "b.md"]);
+  // Raw text runs to its closing tag, past blank lines.
+  assert.deepEqual(paths("<pre>\n\n@a.md\n</pre>\n@b.md"), ["b.md"]);
+  // In a list item, a block also ends at the next item.
+  assert.deepEqual(paths("- item\n  <details>\n  @a.md\n- @b.md"), ["b.md"]);
+  assert.deepEqual(paths("- <note>\n  @a.md\n- @b.md"), ["b.md"]);
+});
+
+test("ends a path where Markdown closes the text around it", () => {
+  for (const text of [
+    "**see @a.md**",
+    "_see @a.md_.",
+    "***see @a.md***",
+    "**(see @a.md)**",
+    "**see the\nguide @a.md**, then",
+    "**Note**: *see @a.md*",
+    "[see @a.md](https://example.com)",
+    '[**see @a.md**](x_(y) "title")',
+    "see @a.md<br>",
+    "<b>see @a.md</b>",
+    'see @a.md<a href="x">y</a>',
+    "<!-- note -->@a.md",
+    "<!-- note\nmore --> <!-- @b.md --> @a.md",
+  ])
+    assert.deepEqual(paths(text), ["a.md"], text);
+  // Unmatched or escaped markup is literal, and `_` inside a word closes nothing.
+  assert.deepEqual(paths("see @a.md* or @b.md_"), ["a.md*", "b.md_"]);
+  assert.deepEqual(paths("**Note** see @a.md**"), ["a.md**"]);
+  assert.deepEqual(paths("\\*see @a.md*"), ["a.md*"]);
+  assert.deepEqual(paths("- *one\n- see @a.md*"), ["a.md*"]);
+  assert.deepEqual(paths("_see @snake_case.md_ and @docs/_partial.md"), ["snake_case.md", "docs/_partial.md"]);
+  assert.deepEqual(paths("see @docs/*.md and @a.md](x) and ![see @b.md](x)"), ["docs/*.md", "a.md](x)", "b.md](x)"]);
+  assert.deepEqual(paths("see @a.md<5 and @docs/<name>/b.md"), ["a.md<5", "docs/"]);
+  // Emphasis inside a path breaks it, as in Claude Code.
+  assert.deepEqual(paths("@src/__tests__/guide.md"), ["src/__tests"]);
+  // The text after a comment that starts a line is not Markdown.
+  assert.deepEqual(paths("<!-- note --> **see @a.md**"), ["a.md**"]);
+  // The markup that opens around an `@` still hides it.
+  assert.deepEqual(paths("**@a.md** [@b.md](x) <b>@c.md</b>"), []);
 });
 
 test("resolves a symlink's text against its own directory, inside the repository only", () => {
