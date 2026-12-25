@@ -233,21 +233,21 @@ export function limitFigures(delta: PullRequestDelta, measurement: LimitMeasurem
         : measured.accuracy === "estimate"
           ? "estimate"
           : "partial";
-    // A side that keeps nothing is zero in any count. Otherwise an absolute limit needs only the
-    // head's own count, and an increase needs the base's too.
-    const side = (keeps: boolean, tokens: number | undefined) => (!keeps ? 0 : tokens);
-    const start = side(keepsUpFront(before), totals?.beforeUpFrontTokens);
-    const end = side(keepsUpFront(after), totals?.afterUpFrontTokens);
-    // Keeping nothing at the head, an increase is at most zero, whatever the base's count.
-    if (start === undefined && keepsUpFront(after)) uncountedBase.set(provider, reason);
+    // A side that keeps no text, or only empty files, is zero in any count. Otherwise an absolute
+    // limit needs only the head's own count, and an increase needs the base's too.
+    const side = (kept: UpFrontTotals, tokens: number | undefined) => (kept.tokens ? tokens : 0);
+    const start = side(before, totals?.beforeUpFrontTokens);
+    const end = side(after, totals?.afterUpFrontTokens);
+    // With zero at the head, an increase is at most zero, whatever the base's count.
+    if (start === undefined && after.tokens) uncountedBase.set(provider, reason);
     if (end === undefined) {
       uncounted.set(provider, reason);
       continue;
     }
     own.set(provider, { before: start ?? null, after: end });
     if (
-      (keepsUpFront(after) && totals?.afterUpFrontTokens !== undefined) ||
-      (keepsUpFront(before) && totals?.beforeUpFrontTokens !== undefined)
+      (after.tokens && totals?.afterUpFrontTokens !== undefined) ||
+      (before.tokens && totals?.beforeUpFrontTokens !== undefined)
     )
       ownCounted.add(provider);
   }

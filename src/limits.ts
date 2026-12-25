@@ -105,8 +105,8 @@ const countedAgents = ["claude", "codex", "gemini"] as const satisfies readonly 
 /**
  * An agent's own count of what it keeps at session start: its count of each file it keeps, plus
  * skill listings, which no provider counts and stay in the byte estimate. A file measured in source
- * bytes only adds nothing, as in the estimate. `measured` is how the agent was counted in the run, if
- * at all; `countOf` gives a file's own count, if it has one.
+ * bytes only adds nothing, as in the estimate, and neither does an empty file. `measured` is how the
+ * agent was counted in the run, if at all; `countOf` gives a file's own count, if it has one.
  */
 export function ownUpFrontTokens(
   context: UpFrontContext,
@@ -119,7 +119,8 @@ export function ownUpFrontTokens(
   if (measured.accuracy === "estimate") return "estimate";
   let tokens = context.listingTokens;
   for (const component of context.files) {
-    if (component.estimatedTokens === null) continue;
+    // Source-only or empty: no text to count.
+    if (!component.estimatedTokens) continue;
     const count = countOf(component);
     if (count === undefined) return "partial";
     tokens += count;

@@ -505,10 +505,16 @@ async function analyze(args: string[]): Promise<void> {
   // Limits use the local measurement, which a dry run has already taken, unless they use each agent's own count.
   const keeping = upFrontContexts.filter((context) => keepsUpFront(upFrontTotals(context)));
   const own = new Map<SessionProvider, LimitFigure>();
+  const ownCounted = new Set<SessionProvider>();
   const uncounted = new Map<SessionProvider, UncountedReason>();
   if (limits.measurement === "provider") {
     for (const context of keeping) {
       const { provider } = context;
+      // Only empty files: zero in any count.
+      if (!context.tokens) {
+        own.set(provider, { before: null, after: 0 });
+        continue;
+      }
       const tokens = ownUpFrontTokens(
         context,
         analyzed.providerMeasurements?.find((measured) => measured.provider === provider),
@@ -517,15 +523,17 @@ async function analyze(args: string[]): Promise<void> {
             ? component.providerTokenCounts?.[provider]?.tokens
             : undefined,
       );
-      if (typeof tokens === "number") own.set(provider, { before: null, after: tokens });
-      else uncounted.set(provider, tokens);
+      if (typeof tokens === "number") {
+        own.set(provider, { before: null, after: tokens });
+        ownCounted.add(provider);
+      } else uncounted.set(provider, tokens);
     }
   }
   const checks = limits.limits.length
     ? checkLimits(limits.limits, {
         total: { before: null, after: latest?.estimatedTokens ?? 0 },
         ...(limits.measurement === "provider"
-          ? { upFront: own, uncounted, ownCounted: new Set(own.keys()), measurement: "provider" as const }
+          ? { upFront: own, uncounted, ownCounted, measurement: "provider" as const }
           : {
               upFront: new Map(keeping.map((context) => [context.provider, { before: null, after: context.tokens }])),
             }),

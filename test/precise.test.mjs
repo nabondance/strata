@@ -955,6 +955,69 @@ test("a session-start limit without the agent's own count is not applied", async
   }
 });
 
+test("an empty file needs no count, so it never switches a session-start limit off", async () => {
+  // Claude imports GEMINI.md, which another tool owns; it is also all Gemini keeps.
+  const repo = fixture({ "CLAUDE.md": "Hi.\n", "GEMINI.md": "" });
+  try {
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "CLAUDE.md"), "Claude instructions.\n@GEMINI.md\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "Import an empty file");
+    const head = git("rev-parse", "HEAD");
+    const { fetchImpl } = countServer();
+    // Claude has a key and Gemini has no credential.
+    const delta = await compareGitCommitsWithProviders(repo, base, head, {
+      providerPlan: resolvePrecisePlan({
+        env: { ...noKeys, ANTHROPIC_API_KEY: "anthropic-test-key" },
+        run: cliStub({}),
+        fetchImpl,
+      }),
+    });
+    const claude = delta.providerTotals.find(({ provider }) => provider === "claude");
+    assert.deepEqual([claude.beforeUpFrontTokens, claude.afterUpFrontTokens], [5, 5]);
+    const checks = checkLimits(
+      [
+        { name: "limit-up-front-tokens", agent: null, value: 4 },
+        { name: "limit-up-front-increase", agent: null, value: 4 },
+      ],
+      limitFigures(delta, "provider"),
+    );
+    assert.deepEqual(
+      checks.map(({ name, agent, before, after, result, measurement }) => [
+        name,
+        agent,
+        before,
+        after,
+        result,
+        measurement,
+      ]),
+      [
+        ["limit-up-front-tokens", "claude", 5, 5, "over", "provider"],
+        ["limit-up-front-tokens", "gemini", 0, 0, "within", undefined],
+        ["limit-up-front-increase", "claude", 5, 5, "within", "provider"],
+        ["limit-up-front-increase", "gemini", 0, 0, "within", undefined],
+      ],
+    );
+    // `strata analyze` checks the last revision the same way, here without any provider count.
+    writeFileSync(join(repo, "CLAUDE.md"), "");
+    git("commit", "-q", "-a", "-m", "Empty it");
+    const analyzed = spawnSync(
+      process.execPath,
+      [
+        ...[cliPath, "analyze", repo, "--format", "json", "--output", join(repo, ".git", "report.json")],
+        ...["--limit-up-front-tokens", "4", "--limit-measurement", "provider"],
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.match(analyzed.stdout, /^Within all 2 limits set for this run\.$/m);
+    assert.doesNotMatch(analyzed.stderr, /Limit not applied/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("a limit switched off by a failed count says why, without a credential, path, or file text", async () => {
   const text = "Private instructions about project Zephyr.\n";
   const repo = fixture({ "CLAUDE.md": text });
