@@ -119,16 +119,16 @@ At a release, the Action runs that version of the `context-strata` npm package, 
 
 ## Outputs
 
-| Output         | Value                                                                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tokens`       | Stored instructional text at the head, in estimated tokens                                                                                                       |
-| `delta-tokens` | Its change from base to head, negative when it shrank                                                                                                            |
-| `limit-result` | `over` when at least one limit is passed, `within` when every limit checked is met, `none` when no limit was checked: none was set, or none applied to any agent |
-| `summary-file` | Path of the Markdown delta, the same text as the job summary                                                                                                     |
-| `json-file`    | Path of the [JSON delta](#local-use), for anything the other outputs leave out                                                                                   |
-| `install`      | `npm` when Strata came from the published npm package, `source` when the Action built it from its own source                                                     |
-| `image-file`   | Path of the rendered SVG, on a run that draws the [image](#readme-image)                                                                                         |
-| `image-url`    | URL of the published SVG for a README, on a run that publishes the image or finds it current                                                                     |
+| Output         | Value                                                                                                                                                                                                                                                     |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tokens`       | Stored instructional text at the head, in estimated tokens                                                                                                                                                                                                |
+| `delta-tokens` | Its change from base to head, negative when it shrank                                                                                                                                                                                                     |
+| `limit-result` | `over` when at least one limit is passed, `within` when every limit checked is met, `none` when no limit was checked: none was set, none applied to any agent, or the agent had no count of its own under `limit-measurement: provider`, as without a key |
+| `summary-file` | Path of the Markdown delta, the same text as the job summary                                                                                                                                                                                              |
+| `json-file`    | Path of the [JSON delta](#local-use), for anything the other outputs leave out                                                                                                                                                                            |
+| `install`      | `npm` when Strata came from the published npm package, `source` when the Action built it from its own source                                                                                                                                              |
+| `image-file`   | Path of the rendered SVG, on a run that draws the [image](#readme-image)                                                                                                                                                                                  |
+| `image-url`    | URL of the published SVG for a README, on a run that publishes the image or finds it current                                                                                                                                                              |
 
 The outputs are set whenever the summary is written. That includes runs where a limit fails the step, so a later step with `if: always()` can still read them. The delta outputs are empty when the step skips a push that creates or deletes a branch or tag, or a [force-push](#force-pushes) whose earlier commit is gone. `image-file` and `image-url` are still set on such a force-push to the default branch. If a job runs the Action more than once, each run writes its own files.
 

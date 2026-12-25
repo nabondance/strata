@@ -85,7 +85,7 @@ outputs:
     description: Its change from base to head, in tokens; negative when it shrank.
     value: ${{ steps.compare.outputs.delta-tokens }}
   limit-result:
-    description: "'over' when at least one limit is passed, 'within' when every limit checked is met, and 'none' when no limit was checked: none was set, or none applied to any agent."
+    description: "'over' when at least one limit is passed, 'within' when every limit checked is met, and 'none' when no limit was checked: none was set, none applied to any agent, or the agent had no count of its own under 'limit-measurement: provider', as without a key."
     value: ${{ steps.compare.outputs.limit-result }}
   summary-file:
     description: Path of the Markdown delta, the same text as the job summary.
