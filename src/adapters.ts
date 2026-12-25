@@ -141,6 +141,28 @@ function gemini(_path: string, parts: string[]): Classification | null {
   return candidateExtension(filename) ? { provider: "gemini", category: "other", instructionalText: false } : null;
 }
 
+/**
+ * Claude Code reads every Markdown file in `.claude/rules` as a rule, even one named like an
+ * instruction file. VS Code's Copilot reads those rules in their own format, skipping `README.md`.
+ * Codex and Cursor keep reading an `AGENTS.md` there as they read any nested one.
+ */
+function claudeRule(_path: string, parts: string[]): Classification | null {
+  const filename = parts.at(-1) ?? "";
+  const index = parts.indexOf(".claude");
+  if (index < 0 || parts[index + 1] !== "rules" || !filename.endsWith(".md")) return null;
+  const readers: Provider[] = ["claude"];
+  if (filename === "AGENTS.md" || filename === "AGENTS.override.md") readers.push("codex");
+  if (filename !== "README.md") readers.push("copilot");
+  if (filename === "AGENTS.md") readers.push("cursor");
+  return {
+    provider: "claude",
+    ...(readers.length > 1 ? { readers } : {}),
+    category: "rules",
+    instructionalText: true,
+    ...(["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"].includes(filename) ? { importRoot: true as const } : {}),
+  };
+}
+
 function claude(path: string, parts: string[]): Classification | null {
   const filename = parts.at(-1);
   // Copilot reads `CLAUDE.md` and the root `.mcp.json` too, but not `CLAUDE.local.md`.
@@ -171,13 +193,11 @@ function claude(path: string, parts: string[]): Classification | null {
     return { provider: "claude", category: "settings", instructionalText: false };
   }
   if (within.length >= 2 && filename?.endsWith(".md")) {
-    // VS Code's Copilot reads Claude agents and rules in their own format, skipping `README.md`, and
-    // Copilot CLI reads agents.
+    // VS Code's Copilot reads Claude agents in their own format, skipping `README.md`, and Copilot
+    // CLI reads them too.
     const copilotReads = filename !== "README.md" ? { readers: ["claude", "copilot"] satisfies Provider[] } : {};
     if (within[0] === "agents")
       return { provider: "claude", ...copilotReads, category: "agents", instructionalText: true };
-    if (within[0] === "rules")
-      return { provider: "claude", ...copilotReads, category: "rules", instructionalText: true };
     if (within[0] === "commands") return { provider: "claude", category: "commands", instructionalText: true };
     if ((within[0] === "agent-memory" || within[0] === "agent-memory-local") && within.length >= 3) {
       return { provider: "claude", category: "memory", instructionalText: true };
@@ -307,7 +327,7 @@ function candidateExtension(filename: string | undefined): boolean {
   return /\.(?:md|json|toml|rules)$/.test(filename ?? "");
 }
 
-const adapters: Adapter[] = [skill, shared, codex, claude, gemini, cursor, copilot];
+const adapters: Adapter[] = [skill, claudeRule, shared, codex, claude, gemini, cursor, copilot];
 
 export function classify(path: string): Classification | null {
   const parts = path.split("/");
@@ -322,7 +342,7 @@ export function classify(path: string): Classification | null {
 
 /**
  * Whether a path is a rule whose frontmatter decides if it loads at the start of a session at the
- * repository root: a Claude rule in the root `.claude/rules` (unless it sets `paths`) or a Cursor
+ * repository root: a Claude rule in the root `.claude/rules` (unless `paths` scopes it) or a Cursor
  * rule in the root `.cursor/rules` (when it sets `alwaysApply: true`). Rules in nested folders
  * load only for work there.
  */

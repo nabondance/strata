@@ -147,7 +147,7 @@ const escapes: Record<string, string> = {
 };
 
 /** A single-line quoted scalar, followed by nothing but an optional comment. */
-function quoted(text: string): string | null {
+export function quoted(text: string): string | null {
   const quote = text[0]!;
   let output = "";
   for (let index = 1; index < text.length; index += 1) {

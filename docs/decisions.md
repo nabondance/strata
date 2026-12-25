@@ -604,16 +604,16 @@ The boundary follows each tool's documentation:
 The split is derived from labels, so it needs no per-revision field and survives `--shareable`. A component carries `upFront: "listed"` when its readers may keep it from the start of a session:
 
 - the root `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `GEMINI.md`, and `.github/copilot-instructions.md`;
-- a rule under the root `.claude/rules` (at any depth inside it) without `paths`;
+- a rule under the root `.claude/rules` (at any depth inside it, whatever its file name) that `paths` does not scope;
 - a root `.cursor/rules` rule with `alwaysApply: true`.
 
 `upFrontContext` in `src/up-front.ts`, which the HTML report embeds, applies `providerReads`, the `AGENTS.md` and override defaults, and the imports.
 
-A rule's frontmatter decides only for the tool that owns it. Copilot reads `.claude/rules` along with its own rules, so those files are on demand in the Copilot figure. Rule frontmatter is read with the [skill-listing YAML subset](#skill-listings). For Claude, a `paths` string, flow list, or block list scopes the rule. Rule content is read for this even when the measurement needs only sizes.
+A rule's frontmatter decides only for the tool that owns it. Copilot reads `.claude/rules` along with its own rules, so those files are on demand in the Copilot figure. Rule frontmatter is read with the [skill-listing YAML subset](#skill-listings). For Claude, a `paths` string, flow list, or block list scopes the rule, unless every pattern in it is `**`, `/**`, `**/**`, or empty: Claude Code 2.1.358 loads such a rule at launch. A block list item YAML rejects, such as `- **/*.ts` or `- {src,lib}/**` without quotes, under `paths` or any other field, makes Claude Code drop the frontmatter and load the rule at launch too, so Strata lists it. Rule content is read for this even when the measurement needs only sizes.
 
 `upFront: "unresolved"` marks a file that may be read up front but is counted on demand. The report counts these beside the figures. They are:
 
-- a root rule whose frontmatter Strata cannot read, or whose `paths` or `alwaysApply` value it cannot interpret. Claude Code loads a rule whose YAML does not parse as if it had no `paths`, but Strata cannot tell a YAML error from YAML outside its subset.
+- a root rule whose frontmatter Strata cannot read, or whose `paths` or `alwaysApply` value it cannot interpret, or a Claude rule with `paths` where a field's quoted value does not close or has text after it. Claude Code loads a rule whose YAML does not parse as if it had no `paths`, but apart from the list items above Strata cannot tell a YAML error from YAML outside its subset.
 - the root `.cursorrules`, whose loading Cursor's current documentation no longer describes.
 
 A skill manifest that a Claude import reaches is counted both as an up-front file and by its listing.
@@ -660,7 +660,7 @@ The decisions that shape the data:
   - Roots are chosen by labels, not paths: first the Claude instructions that are not themselves imported, then each `agents-md` context file those chains did not reach. So an `AGENTS.md` that a `CLAUDE.md` imports counts its own imports from the second hop, as Claude Code does.
 - **Unresolved imports are listed, not drawn.** `missing`, `external`, and `depth-limit` imports stay in the derived list with their status, and the report lists them first, so a broken import is visible instead of silently absent.
 
-What this does not establish is which files a session loaded. Claude Code asks before loading external imports, skips files it cannot read as text, reads `AGENTS.md` only under conditions Strata does not resolve, and loads nested `CLAUDE.md` files only when it works in their directory. Imports in rules and other files are followed only when an import reaches them.
+What this does not establish is which files a session loaded. Claude Code asks before loading external imports, skips files it cannot read as text, reads `AGENTS.md` only under conditions Strata does not resolve, and loads nested `CLAUDE.md` files only when it works in their directory. Imports in rules (except one named `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`) and other files are followed only when an import reaches them.
 
 `strata diff` resolves imports in each of its two trees the same way and includes the imported files in its totals. The comparison marks them `imported`. A change that only adds or drops an import lists the file as added or removed, so the summary's file table adds "(imported)" to the change.
 
