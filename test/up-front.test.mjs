@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { analyzeRepository } from "../dist/analyze.js";
 import { expandRevisions } from "../dist/expand.js";
-import { compareGitCommits, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { compareGitCommits, compareGitCommitsWithProviders, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { localPlan } from "../dist/precise.js";
 import { redactReport } from "../dist/privacy.js";
 import { viewRevision } from "../dist/provider-view.js";
 import { renderHtml } from "../dist/report.js";
@@ -329,6 +330,14 @@ test("counts a Claude rule up front whatever its name, and one whose paths do no
     assert.deepEqual(rulesReadBy("codex"), [".claude/rules/AGENTS.md", ".claude/rules/AGENTS.override.md", agents[1]]);
     assert.deepEqual(rulesReadBy("cursor"), agents);
     assert.equal(rulesReadBy("copilot").length, 6);
+    // The rules Codex reads are still counted with its own encoding, in `diff` as in `analyze`.
+    const counts = await analyzeRepository(repo, { providerPlan: localPlan() });
+    const codexCounted = counts.components.filter((component) => component.providerTokenCounts?.codex);
+    assert.deepEqual(paths(codexCounted), rulesReadBy("codex"));
+    const delta = await compareGitCommitsWithProviders(repo, "HEAD~1", "HEAD", { providerPlan: localPlan() });
+    const { afterTokens } = delta.providerTotals.find(({ provider }) => provider === "codex");
+    assert.ok(afterTokens > 0);
+    assert.equal(afterTokens, counts.revisions.at(-1).providerTokenTotals.codex);
     assert.deepEqual(paths(at(3, "codex").files), []);
     assert.deepEqual(paths(at(3, "cursor").files), []);
     assert.deepEqual(paths(at(3, "copilot").files), [".github/copilot-instructions.md", "CLAUDE.md"]);
