@@ -100,15 +100,16 @@ export function upFrontContext(
       (component) => component.category === "rules" && component.path.startsWith(".claude/rules/"),
     );
     const scoped = new Set(rules.filter((rule) => !listed(rule)).map((rule) => rule.path));
-    const chains = new Set(direct.filter((component) => component.category !== "rules").map(({ path }) => path));
-    // Claude Code loads the imports of every root rule at launch, a path-scoped one's too, but a
-    // path-scoped rule itself only when a chain from an instruction file reaches it, not from a rule.
-    for (const { source, target, status } of importLinks(components, [...direct, ...rules])) {
-      if (status !== "resolved" || target === null) continue;
-      if (chains.has(source)) chains.add(target);
-      else if (scoped.has(target)) continue;
-      kept.add(target);
-    }
+    const load = (roots: Component[], left?: Set<string>) => {
+      for (const { target, status } of importLinks(components, roots)) {
+        if (status === "resolved" && target !== null && !left?.has(target)) kept.add(target);
+      }
+    };
+    // Claude Code loads the imports of every root rule at launch, a path-scoped one's too. The
+    // path-scoped rule itself it loads only when a chain from an instruction file reaches it, not
+    // from a rule, nor from `CLAUDE.local.md`, which it opens after the rules.
+    load(direct.filter((component) => component.category !== "rules" && component.path !== "CLAUDE.local.md"));
+    load([...direct, ...rules], scoped);
   }
   // An import loads its target whoever owns it, so Claude keeps another tool's file it imports.
   const files = (provider === "claude" ? components : reads).filter((component) => kept.has(component.path));

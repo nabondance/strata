@@ -237,6 +237,9 @@ test("splits what Claude Code loads at launch from what it loads for work in a f
     put("CLAUDE.md", "@.claude/rules/scoped.md\n");
     put(".claude/rules/always.md", "@../../AGENTS.md\n");
     commit("Import a scoped rule from CLAUDE.md and AGENTS.md from a rule");
+    put("CLAUDE.md", "Root.\n");
+    put("CLAUDE.local.md", "@.claude/rules/scoped.md\n");
+    commit("Import a scoped rule from CLAUDE.local.md");
 
     const report = await analyzeRepository(repo);
     const revisions = expandRevisions(report);
@@ -286,6 +289,15 @@ test("splits what Claude Code loads at launch from what it loads for work in a f
       "docs/scoped.md",
     ]);
     assert.equal(at(2, "claude").skipped, 1);
+    // Claude Code opens CLAUDE.local.md after the rules, so its import does not load a path-scoped one.
+    assert.deepEqual(paths(at(3, "claude")), [
+      ".claude/rules/always.md",
+      "AGENTS.md",
+      "CLAUDE.local.md",
+      "CLAUDE.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
 
     // The folder names this reads are ones a shareable report keeps.
     const shareable = expandRevisions(redactReport(report));

@@ -225,9 +225,9 @@ Claude Code expands `@path` imports in the instruction files it loads. The file 
 
 ### Where expansion starts
 
-- Expansion starts at every `CLAUDE.md`, `CLAUDE.local.md`, and `.claude/CLAUDE.md`, at any depth. It does not start at `REVIEW.md`, which Claude Code's Code Review reads but sessions do not load.
-- It then starts at every `AGENTS.md` those chains did not reach.
-- Last, it starts at every Claude rule no earlier chain reached. Claude Code loads the imports of a rule in the root `.claude/rules` at launch, even when the rule sets `paths` and its own text waits for a matching file. It loads those of a rule in a nested `.claude/rules` when it works there.
+- Expansion starts at every `CLAUDE.md` (`.claude/CLAUDE.md` included), then at every Claude rule, then at every `CLAUDE.local.md`, at any depth. Claude Code opens them in this order and expands each file once, so a file an earlier chain reached is not expanded again. Expansion does not start at `REVIEW.md`, which Claude Code's Code Review reads but sessions do not load.
+- It also starts, apart from those, at every `AGENTS.md` that no `CLAUDE.md` or `CLAUDE.local.md` chain reaches. A file reached both ways keeps the shorter chain.
+- Claude Code loads the imports of a rule in the root `.claude/rules` at launch, even when the rule sets `paths` and its own text waits for a matching file. It loads those of a rule in a nested `.claude/rules` when it works there.
 - An `AGENTS.md` that a `CLAUDE.md` imports, the documented way to share it, is one hop on that chain, so its own imports are one hop further on.
 - Claude Code also expands imports in an `AGENTS.md` it reads directly. Whether it reads one is a runtime condition Strata does not resolve. So files that only an `AGENTS.md` imports are counted as Claude's, even in a repository whose agents never read them that way.
 - Imports in agents, commands, and skills are followed only when an import reaches the file.
