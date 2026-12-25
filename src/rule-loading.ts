@@ -11,7 +11,7 @@ const blankOrComment = /^[ \t]*(?:#.*)?$/;
 const itemStart = /^([ \t]*)-(?:[ \t]+(.*))?$/;
 // An unquoted list item YAML rejects: one that starts with a reserved character, with a `*` that is
 // not a plain alias, or with a flow collection followed by more text, such as `{src,lib}/**`.
-const invalidItem = /^(?:[@`%]|\*(?![\w-]+$)|\[[^[\]"']*\]\s*[^\s#]|\{[^{}]*\}\s*[^\s#])/;
+const invalidItem = /^(?:[@`%]|\*(?![\w-]+$)|\[[^[\]"']*\]\s*[^\s#]|\{(?:[^{}"']|"[^"]*"|'[^']*')*\}\s*[^\s#])/;
 const quotedKey = /^(?:"[^"]*"|'[^']*')\s*:(?:\s|$)/;
 
 /** The items of a block sequence under a key, each on one line; none when the value is not one. */
@@ -84,8 +84,9 @@ function pathsUpFront(value: string | null | undefined, source: { first: string;
   const { first, rest } = source;
   const head = first.replace(/[ \t]+#.*$/, "");
   const single = value === null && !rest.some((line) => line.trim());
-  // YAML rejects an unquoted `**` or `[**]`, but Claude Code then reads the whole value as one string.
-  if (single && head && matchesEverything(head)) return "listed";
+  // YAML rejects an unquoted `**` or `[**]`, but Claude Code then reads the whole value as one string,
+  // comment included, so `** # all` is a pattern of its own.
+  if (single && first && matchesEverything(first)) return "listed";
   if (single && flowSequence.test(head)) {
     if (/^\[\s*\]/.test(head)) return "unresolved";
     const items = head.slice(1, head.lastIndexOf("]")).split(",");

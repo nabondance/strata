@@ -135,10 +135,21 @@ function blockScalar(folded: boolean, rest: string[]): string | null {
   return output;
 }
 
+// Every one-character escape YAML defines in a double-quoted value; any other is a YAML error.
 const escapes: Record<string, string> = {
-  n: "\n",
+  a: "\x07",
+  b: "\b",
   t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
   r: "\r",
+  e: "\x1b",
+  N: "\x85",
+  _: "\xa0",
+  L: "\u2028",
+  P: "\u2029",
   '"': '"',
   "\\": "\\",
   "/": "/",

@@ -55,11 +55,26 @@ test("reads from rule frontmatter whether a root rule loads at launch", () => {
     "[**]",
     "[**/*.ts]",
     '\n  - "**"\n  - src/**',
+    // A quoted item with a YAML escape, such as `\b`, is valid.
+    '\n  - "\\bsrc/**"',
   ]) {
     assert.equal(claude(`---\npaths: ${paths}\n---\n`), null, paths);
   }
+  // The comment is part of the string Claude Code falls back to, so this one is a pattern after all.
+  assert.equal(claude("---\npaths: ** # all\n---\n"), "unresolved");
+  assert.equal(claude("---\npaths: /** # all\n---\n"), "listed");
   // An unquoted glob in a block list is not YAML, so Claude Code drops the frontmatter, whatever the field.
-  for (const item of ["**/*.ts", "*", "{src,lib}/**", "[ab]/**", "!src/**", "@x/**", '"src/**" x', '"src/**']) {
+  for (const item of [
+    "**/*.ts",
+    "*",
+    "{src,lib}/**",
+    '{"src",lib}/**',
+    "[ab]/**",
+    "!src/**",
+    "@x/**",
+    '"src/**" x',
+    '"src/**',
+  ]) {
     assert.equal(claude(`---\npaths:\n  - ${item}\n---\n`), "listed", item);
   }
   assert.equal(claude('---\npaths:\n  - "src/**"\n  - **/*.ts\n---\n'), "listed");
@@ -78,13 +93,14 @@ test("reads from rule frontmatter whether a root rule loads at launch", () => {
     'tags:\n  - "*.x"',
     "tags:\n  - Use when: x",
     'tags:\n  - "a": b',
+    'tags:\n  - {name: "a}b"}',
     "note: |\n  - *.x",
     "globs: *.x",
   ]) {
     assert.equal(claude(`---\n${field}\npaths: src/**\n---\n`), null, field);
   }
   // A quoted value that does not close as one may take `paths` with it.
-  for (const text of ['"a" b', '"a', "'it's x'"]) {
+  for (const text of ['"a" b', '"a', "'it's x'", '"\\d"']) {
     assert.equal(claude(`---\ndescription: ${text}\npaths: src/**\n---\n`), "unresolved", text);
     assert.equal(claude(`---\ndescription: ${text}\npaths: "**"\n---\n`), "listed", text);
     assert.equal(claude(`---\ndescription: ${text}\n---\n`), "listed", text);
