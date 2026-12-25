@@ -104,7 +104,7 @@ Remote counts are cached between runs:
 
 Analysis reads the whole first-parent history from one streamed `git log --first-parent --diff-merges=first-parent --raw -M` process, which needs Git 2.31 or newer. Each commit's raw diff against its first parent updates an in-memory inventory of recognized regular files:
 
-- Symlinks and submodules are never tracked as files.
+- Submodules are never tracked as files. Symlinks are recorded, and followed only for [Claude skills and `CLAUDE.md` files](#files-behind-symlinks) and for imports.
 - The same diff shows each submodule entry being added or removed. So the submodules present at the last commit, and the commit each one records, are collected without another Git command. `--ignore-submodules=none` keeps settings such as `diff.ignoreSubmodules` from hiding them.
 - Renames are the ones Git reports in that diff. Only a rename between two recognized paths is labeled as a rename.
 
@@ -121,7 +121,7 @@ One shared pass reads each of these blobs once and gives its content to every st
 
 Each instructional version is reduced to counts of its lines as soon as it is read, and each distinct line's text is kept once. Memory therefore grows with the number of distinct lines, plus a few bytes for each line of each distinct version, not with the history's text.
 
-Some paths named by imports match no path rule. For those, one more `git log --first-parent` limited to those paths gives their history, and the history is replayed to decide, commit by commit, which of them the imports reach; see [Claude imports](#claude-imports). Imports nest at most four hops, so there are at most four such rounds, and none when every import names a recognized path. A named path may also be a symlink at some commit: the main log already records which recognized paths are symlinks, and the history read for the other paths shows theirs. A round that finds symlinks reads their blobs and looks up the unrecognized paths they point to the same way, one more `git log` per link in a chain, for at most four links. One last read covers bare words past the depth limit, such as `@README`, to know whether a file has that path.
+Some paths named by imports match no path rule. For those, one more `git log --first-parent` limited to those paths gives their history, and the history is replayed to decide, commit by commit, which of them the imports reach; see [Claude imports](#claude-imports). Imports nest at most four hops, so there are at most four such rounds, and none when every import names a recognized path. A named path may also be a symlink at some commit: the main log already records which recognized paths are symlinks, and the history read for the other paths shows theirs. A round that finds symlinks reads their blobs and looks up the unrecognized paths they point to the same way, one more `git log` per link in a chain, for at most 32 links. One last read covers bare words past the depth limit, such as `@README`, to know whether a file has that path.
 
 `strata diff` lists the two commit trees directly and shares the same classification and measurement code.
 
@@ -153,7 +153,7 @@ A shortened, illustrative JSON shape:
 
 ```json
 {
-  "schemaVersion": 23,
+  "schemaVersion": 24,
   "repository": "example",
   "branch": "main",
   "shallow": false,
@@ -217,11 +217,11 @@ The second revision touched no recognized file, so it keeps only its `id` and `d
 
 ### Shareable reports
 
-`--shareable` produces schema version 23 with `privacy.mode: "shareable"`. It replaces these values with deterministic aliases local to that report, and does not embed the alias maps:
+`--shareable` produces schema version 24 with `privacy.mode: "shareable"`. It replaces these values with deterministic aliases local to that report, and does not embed the alias maps:
 
 - repository and branch names;
 - commit and first-parent IDs;
-- folder names and file stems in component and change paths, `previousPath`s, import targets and `symlinkTarget`s (including targets no file has, such as a package name), skill roots, and submodule paths;
+- folder names and file stems in component and change paths, `previousPath`s, import targets and `symlinkTarget`s (including targets no file has, such as a package name), both paths of a `link`, skill roots, and submodule paths;
 - MCP server names;
 - plugin names;
 - blob IDs.
@@ -269,6 +269,7 @@ The default local report is unchanged. Shareable means reduced identifier exposu
 | 21      | `categoryTotals` and `firstParent` left out when they repeat the previous revision; import `target` kept for paths no file has; `symlinkTarget`; trailing punctuation dropped from import paths; shareable paths aliased per segment; `ignore` |
 | 22      | every revision total, and empty `changes`, left out when they repeat the previous revision; the last revision keeps every field                                                                                                                |
 | 23      | agent plugins: `plugins` and `pluginPackage`, and each tool's manifests and marketplace files as source-only settings                                                                                                                          |
+| 24      | `link`: Claude skills and `CLAUDE.md` files behind a symlink, each text counted once                                                                                                                                                           |
 
 #### Version 8: provider counts
 
@@ -492,6 +493,10 @@ Compression already removed most of the repetition, so a served report transfers
 
 Version 23 recognizes each tool's plugin manifests and marketplace files as source-only settings, labels them `pluginPackage`, and adds `plugins` to them and to Claude, Copilot, and Codex settings that name plugins; see [Agent plugins](#agent-plugins). Stored token totals do not change. A repository whose only Cursor or Copilot file is a plugin package or a `plugin.json` no longer counts as using that tool, which can remove that tool's view and session-start totals. `strata diff` schema version 16 adds `comparison.plugins` and `pluginPackagesLeftOut`.
 
+#### Version 24: files behind symlinks
+
+Version 24 adds components for the Claude skills and `CLAUDE.md` files a symlink leads to, each with `link`; see [Files behind symlinks](#files-behind-symlinks). Stored totals do not change, since each text still counts once, but Claude's view, its session-start figures, its counts, and `skillListingTokens` can. So a revision can have more components present than its `componentCount`, which counts texts. A report on a repository without such links is the same as before.
+
 ## MCP servers
 
 An MCP file's JSON is configuration, not prompt text. Its size says nothing about the tool definitions a server sends once it starts, and Strata never starts a server, so it does not measure those. What the file does state is which servers the project defines.
@@ -688,7 +693,7 @@ The decisions that shape the data:
 
 - **Resolved against Git, per revision.** A target resolves only to a tracked regular file at the same revision. Strata does not know where a repository is checked out, so absolute and home-directory imports are `external` rather than looked up on this machine, and none of their text is stored.
 - **Trailing punctuation ends the path.** Claude Code's tokenizing is not published, and instruction files write imports in prose and lists: `- @styleguides/DOC.md: All /docs page types`, `(@e1, @e2)`, `see @CONTRIBUTING.md.` Keeping the punctuation made those imports `missing`. Strata drops trailing `.`, `,`, `:`, `;`, `!`, and `?`, and a closing `)`, `]`, or `}` that the path does not open, so `@docs/file(1).md` keeps its bracket. Markup that closes the text around a path ends it too, as in `**see @a.md**`. A quote stays in the path, as in Claude Code 2.1.358, so `"see @a.md"` is `missing`: dropping it would hide an import that does not load. A path that really ends in one of those characters is misread; that is rarer than a sentence ending after an import.
-- **Symlinks are followed to their file.** Inventory skips symlinks, but Claude Code reads an imported symlink's file, and projects link a shared guide into the folder that imports it. An import whose target is a Git symlink is followed through the link's blob, resolved against the link's directory, for up to four links, staying inside the repository; the file at the end is what the import reaches, labeled as that file's own path rule says or as imported. The link itself stays out of the inventory.
+- **Symlinks are followed to their file.** Inventory skips most symlinks, but Claude Code reads an imported symlink's file, and projects link a shared guide into the folder that imports it. An import whose target is a Git symlink is followed through the link's blob, resolved against the link's directory, for up to 32 links, staying inside the repository; the file at the end is what the import reaches, labeled as that file's own path rule says or as imported. The link itself stays out of the inventory, unless it is one of the [files behind symlinks](#files-behind-symlinks).
   - Imports are stored once per file version, but a link can change between revisions. So history analysis follows a link only when every symlink version the path had in the analyzed history points to the same place, and the chain ends at a path some regular file had. The import stores that file as `symlinkTarget` and reaches it at each revision where its own target has no file. `importLinks` then reports the file as the link's target, with the path the import named as `symlink`.
   - The links of recognized paths come from analysis's own history log, which already lists every path's mode, and those of other paths from the history read for them. So a repository whose imports name only recognized paths reads no history beyond that log.
   - Analysis adds the linked file to a revision only while the path the import names is a symlink there. Before the link exists, or after it is deleted, the file is not in the inventory or the totals, and the imports table lists the import as `missing` with the path it names. One case is still approximate: if the file is in that revision's inventory anyway, because a path rule recognizes it or another import reaches it, `importLinks` reports the import as resolved through the link, though the totals are the same either way. Only the named path's own link is checked, not the later links of a chain. A link whose destination changed is not followed at all. `strata diff` follows each tree's own links exactly, so it has none of these cases.
@@ -708,6 +713,16 @@ What this does not establish is which files a session loaded. Claude Code asks b
 
 `strata diff` resolves imports in each of its two trees the same way and includes the imported files in its totals. The comparison marks them `imported`. A change that only adds or drops an import lists the file as added or removed, so the summary's file table adds "(imported)" to the change.
 
+## Files behind symlinks
+
+Claude Code opens its files through symlinks, and shared configuration is often set up that way: a repository keeps its skills in `.agents/skills`, which Claude Code does not read, and links `.claude/skills` to it. Skipping the link reported no Claude skills there, and `AGENTS.md` as skipped where a linked `CLAUDE.md` loads it. [The analysis scope](analysis-scope.md#files-claude-code-reaches-through-a-symlink) lists which links count.
+
+- **A path is a component, a text is counted once.** What Claude Code does with a file follows from the path it finds it at: a skill's name, whether it is at the root, its category. So the linked path is a component of its own, with `link.target` naming the real file. Its text is identified by that real path, not by its blob, because Claude Code also reads one real file once and two equal copies twice. `storedOnce` in `src/stored-once.ts` is the one rule every total uses: of the paths to one text that a view holds, it keeps the file itself where it is there, and otherwise one of the links.
+- **Changes add up to the total.** One edit can change several paths. `countedDeltas` gives the token change to the path that is counted and 0 to the others, so `deltaTokens` still sum to the total's change. Adding or removing a link changes no total. Replacing a link with a copy of its file adds the copy's tokens, since the text is then stored twice.
+- **Followed at each revision.** The history log already lists every symlink, so following them needs no second log: analysis reads the text of the links that can lead to a Claude file, and works out the linked paths again only at a commit that changes a link. Between those, a change to a file updates the paths that lead to it. `strata diff` follows each tree's own links. Unlike the link of an [import](#claude-imports), whose file is stored once for the whole history, a link that moves is followed to each of its targets.
+- **Imports start from the real file.** Claude Code resolves the imports of a linked `CLAUDE.md` from the folder of the file it leads to, and reads a file it already has under another path only once. `importLinks` visits real paths, so it does the same, and an import's `source` names the real file.
+- **Limits.** 32 links in a row is what macOS follows; Linux follows 40, which matters only for a chain no project is likely to have. On Windows, Git may check symlinks out as text files, which Strata does not model.
+
 ## Instruction age
 
 Instruction age answers two questions: how much of a revision's instruction text dates from each earlier period, and how much of an older revision's text is still there. It follows the idea of git-of-theseus cohorts, where a cohort is the text first added in one period. It covers every component with stored text (`estimatedTokens` not null), across all files, whatever the provider view. Settings, MCP schemas, and other source-only files never take part.
@@ -717,7 +732,7 @@ Instruction age answers two questions: how much of a revision's instruction text
 Text is compared as lines:
 
 - Each line is trimmed, so CRLF line endings and indentation do not matter. Blank lines are skipped.
-- The rest are matched by exact text across all instructional files, ignoring paths and order. A line moved from a root instruction file into a skill therefore keeps its age, and so does a renamed file.
+- The rest are matched by exact text across all instructional files, ignoring paths and order. A file and the symlinks to it hold one copy. A line moved from a root instruction file into a skill therefore keeps its age, and so does a renamed file.
 - Each copy of a line is followed separately and remembers the revision it first appeared at. When a revision has more copies of a line than before, the extra copies are new. When it has fewer, the newest copies go first, whichever file they left, so the text said to survive is the oldest.
 - A reworded, rewrapped, or split line is a removal and an addition.
 - A line that disappears and later comes back, as in a revert, is new again. Survival means continuous presence, like `git blame`.
@@ -970,7 +985,7 @@ The badge is a stored-configuration figure like every other Strata total, not lo
 
 `strata diff` compares two supplied commits, each any revision Git resolves to a commit (`git rev-parse --verify --end-of-options <rev>^{commit}`, which is read-only), by reading their tracked Git trees directly. Its output names both by full commit ID. It does not check out revisions or write into the target repository. It uses the same path classification, instructional-text boundary, and measurement as the history report.
 
-Its JSON has its own schema version, currently 16. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
+Its JSON has its own schema version, currently 17. Compared components carry the report's provider labels (so `.agents/skills` files are `shared`), and there are no provider views.
 
 | Version | Adds                                                                                                                                                                                                                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -986,6 +1001,7 @@ Its JSON has its own schema version, currently 16. Compared components carry the
 | 14      | Claude imports read without trailing punctuation and followed through symlinks in each tree, as in history version 21, so more imported files can be compared and totals can be larger than under version 13. `ignore` when `--ignore` is given, with both trees leaving out the paths it matches; the Markdown adds a line naming the patterns.        |
 | 15      | `beforeUpFrontTokens` and `afterUpFrontTokens` on `providerTotals`: each counted provider's own count of what it keeps at session start; the Markdown provider table adds an `At session start` column. `measurement`, `uncounted`, and the `no-count` result on `limits`, for `--limit-measurement provider`.                                          |
 | 16      | `comparison.plugins` when either commit [names a plugin](#agent-plugins) or has a file whose plugins could not be read: the references at both, the files that could not be read, and those added, removed, or changed. Top-level `pluginPackagesLeftOut` on a partial clone whose plugin manifests and marketplace files were not read.                |
+| 17      | `link` on a changed component that is [behind a symlink](#files-behind-symlinks), with the link and its target at each side; totals count each text once. The Markdown adds a line naming the links with changed files.                                                                                                                                 |
 
 `strata diff` resolves each commit's Gemini settings to decide which context files Gemini reads, for its up-front totals and, with `--precise`, its provider totals.
 

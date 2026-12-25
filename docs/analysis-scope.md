@@ -97,9 +97,20 @@ Other path rules:
 - Tracked skill references, scripts, and assets of any extension are grouped with their skill directory as source-only resources. A directory that holds only resources, with no `SKILL.md`, is not treated as a valid skill.
 - A Markdown file in `.claude/rules` is a Claude rule whatever its name, `CLAUDE.md`, `AGENTS.md`, and `REVIEW.md` included. An `AGENTS.md` there keeps Codex, and Cursor when configured, as readers, but is not counted for Gemini CLI.
 - Files outside these conventions are not assumed to be agent configuration.
-- Git symlinks are skipped. The exception is a symlink that a Claude `@path` import names: the link is still not inventoried, but the import reaches the file it leads to; see [How an import path resolves](#how-an-import-path-resolves). So where a root `CLAUDE.md` is a link to `AGENTS.md` and a regular `.claude/CLAUDE.md` or `CLAUDE.local.md` sits beside it, Claude Code loads the `AGENTS.md` text through the link, while Strata counts it as skipped.
+- Git symlinks are skipped, with two exceptions: Claude skills and `CLAUDE.md` files behind a symlink ([Files Claude Code reaches through a symlink](#files-claude-code-reaches-through-a-symlink)), and a symlink that a Claude `@path` import names ([How an import path resolves](#how-an-import-path-resolves)).
 - These path labels identify candidate files. They do not claim that a file was loaded at runtime.
 - Recognition is deliberately conservative: structured Codex and Gemini command and configuration files stay source-only, rather than counting their full source as prompt text.
+
+### Files Claude Code reaches through a symlink
+
+Claude Code reads its files through symlinks, and projects use them to share one text between tools: `.claude/skills` linked to `.agents/skills`, or `CLAUDE.md` linked to `AGENTS.md`. Strata lists the path behind the link as a component of its own, with the labels that path gets, and counts the text once.
+
+- **Which links.** A link counts when it gives a `CLAUDE.md`, a `CLAUDE.local.md`, or a Claude skill manifest, at any depth. The link can be the file, one skill's folder, its `SKILL.md`, the whole `.claude/skills`, or `.claude`.
+- **Which targets.** The file it leads to must be a regular tracked file that a path rule above recognizes. A link to another file, such as `docs/guide.md` or a skill kept in `tools/skills`, is still skipped.
+- **What is stored.** The component has `link`: `at`, the symlink the path goes through, and `target`, the real file. A skill behind a link is listed by the link's folder name, as Claude Code names it.
+- **Counted once.** Every total counts one text once, whatever number of paths lead to it, in each view that holds one of them. The tracked-file count leaves linked paths out, and the report shows their number beside it. Two copies of a file are two texts, even when they are equal.
+- **Followed as the file system does.** A link's text resolves against the link's own folder, through up to 32 links in a row, as on macOS. A link that is absolute, leaves the repository, loops, or ends at no file gives nothing. `--ignore` applied to the link, to a path behind it, or to its target drops the linked path.
+- **Still skipped.** Linked rules, commands, agents, settings, and `.mcp.json`, the resources in a linked skill's folder (the skill's row shows their number), and links that other tools would follow. A linked `AGENTS.md` is skipped too.
 
 ### Shared files and readers
 
@@ -243,10 +254,10 @@ Claude Code expands `@path` imports in the instruction files it loads. The file 
 
 ### How an import path resolves
 
-- A relative path resolves against the directory of the file that holds the import.
+- A relative path resolves against the directory of the file that holds the import. For a `CLAUDE.md` that is a symlink, that is the folder of the real file.
 - A home-directory (`~/`) path, an absolute path, or a relative path that climbs above the repository root points outside the repository and is `external`.
 - Paths are matched exactly, here and in the path rules above, so a case-insensitive file system, such as the macOS default, that loads `@agents.md` as `AGENTS.md`, `claude.md` as `CLAUDE.md`, or `skill.md` as `SKILL.md` is not modeled.
-- An import of a Git symlink reaches the file the link leads to, as Claude Code reads it. The link's text resolves against the link's directory, and a chain of links is followed for up to four links. A link that points outside the repository, or a chain that is longer or ends at no file, leaves the import `missing`.
+- An import of a Git symlink reaches the file the link leads to, as Claude Code reads it. The link's text resolves against the link's directory, and a chain of links is followed for up to 32 links, as on macOS. A link that points outside the repository, or a chain that is longer or ends at no file, leaves the import `missing`.
   - In history analysis, a link is followed only when every version of it in the analyzed history points to the same place. The import then reaches that file at each revision where the path it names is a symlink. So an import of a file later replaced by a link to its new place resolves before and after the change. Before the link exists, or after it is deleted, the import is `missing` and the linked file is not added. The one approximation: if the linked file is in that revision's inventory anyway, because a path rule recognizes it or another import reaches it, the import is shown as resolved through the link; the totals do not change.
   - `strata diff` follows the links in each of its two trees as they are there.
 
@@ -344,7 +355,7 @@ Without `--precise`, no repository content is sent.
 
 ### Report fields
 
-The report is schema version 23. Each field below first appeared in the version shown. "9 or earlier" marks a field that predates the recorded schema history. [Schema versions](decisions.md#schema-versions) describes each version's change.
+The report is schema version 24. Each field below first appeared in the version shown. "9 or earlier" marks a field that predates the recorded schema history. [Schema versions](decisions.md#schema-versions) describes each version's change.
 
 | Field                                                                                                | Meaning                                                                                                                                                                                       | Since version |
 | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -369,6 +380,7 @@ The report is schema version 23. Each field below first appeared in the version 
 | top-level `ignore`                                                                                   | the `--ignore` patterns, as given, whose paths every revision leaves out; omitted when there are none                                                                                         | 21            |
 | revision fields left out when they repeat the previous revision                                      | every total, `firstParent`, and empty `changes` are absent when they repeat the previous revision (`categoryTotals` and `firstParent` since 21); the first and last revision keep every field | 22            |
 | `plugins`; `pluginPackage`; `pluginPackagesLeftOut`; `pluginFilesUnread`                             | the plugins each file names; whether it packages a plugin; a partial clone's plugin packages left out                                                                                         | 23            |
+| `link` (`at`, `target`) on components                                                                | the symlink a Claude skill or `CLAUDE.md` is reached through, and the real file, whose text is counted once                                                                                   | 24            |
 
 ### Figures that are never added together
 
