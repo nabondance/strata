@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { analyzeRepository } from "../dist/analyze.js";
 import { expandRevisions } from "../dist/expand.js";
-import { compareGitCommits, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { compareGitCommits, compareGitCommitsWithProviders, renderPullRequestDelta } from "../dist/pr-delta.js";
+import { localPlan } from "../dist/precise.js";
 import { redactReport } from "../dist/privacy.js";
 import { viewRevision } from "../dist/provider-view.js";
 import { renderHtml } from "../dist/report.js";
@@ -29,6 +30,84 @@ test("reads from rule frontmatter whether a root rule loads at launch", () => {
   assert.equal(claude("---\npaths:\n---\n"), "unresolved");
   assert.equal(claude("---\npaths:\n  src: yes\n---\n"), "unresolved");
   assert.equal(claude("---\npaths: src\n"), "unresolved");
+  // Claude Code reads patterns that only say "everything", or nothing, as no scope.
+  for (const paths of [
+    '"**"',
+    "**",
+    "/**",
+    '"**/**"',
+    '"**, /**"',
+    '","',
+    '["**", "/**"]',
+    '[""]',
+    '\n  - "**" # all\n  - /**',
+    '\n  - ""',
+  ]) {
+    assert.equal(claude(`---\npaths: ${paths}\n---\n`), "listed", paths);
+  }
+  for (const paths of [
+    '"**/*"',
+    '"*"',
+    '"**/"',
+    '"**/**/**"',
+    '"**, src/**"',
+    '["**", "src/**"]',
+    "[**]",
+    "[**/*.ts]",
+    '\n  - "**"\n  - src/**',
+    // A quoted item with a YAML escape, such as `\b`, is valid.
+    '\n  - "\\bsrc/**"',
+  ]) {
+    assert.equal(claude(`---\npaths: ${paths}\n---\n`), null, paths);
+  }
+  // The comment is part of the string Claude Code falls back to, so this one is a pattern after all.
+  assert.equal(claude("---\npaths: ** # all\n---\n"), "unresolved");
+  assert.equal(claude("---\npaths: /** # all\n---\n"), "listed");
+  // An unquoted glob in a block list is not YAML, so Claude Code drops the frontmatter, whatever the field.
+  for (const item of [
+    "**/*.ts",
+    "*",
+    "{src,lib}/**",
+    '{"src",lib}/**',
+    "[ab]/**",
+    "!src/**",
+    "@x/**",
+    '"src/**" x',
+    '"src/**',
+  ]) {
+    assert.equal(claude(`---\npaths:\n  - ${item}\n---\n`), "listed", item);
+  }
+  assert.equal(claude('---\npaths:\n  - "src/**"\n  - **/*.ts\n---\n'), "listed");
+  assert.equal(claude("---\nallowed-tools:\n- *.x\npaths: src/**\n---\n"), "listed");
+  for (const item of [
+    "[src/**]",
+    "[src/**, lib/**]",
+    "src/** # *",
+    '"src/**\n    lib"',
+    "src/**\n  - !lib/**",
+    "*anchor",
+  ]) {
+    assert.equal(claude(`---\npaths:\n  - ${item}\n---\n`), null, item);
+  }
+  for (const field of [
+    'tags:\n  - "*.x"',
+    "tags:\n  - Use when: x",
+    'tags:\n  - "a": b',
+    'tags:\n  - {name: "a}b"}',
+    "note: |\n  - *.x",
+    "globs: *.x",
+  ]) {
+    assert.equal(claude(`---\n${field}\npaths: src/**\n---\n`), null, field);
+  }
+  // A quoted value that does not close as one may take `paths` with it.
+  for (const text of ['"a" b', '"a', "'it's x'", '"\\d"']) {
+    assert.equal(claude(`---\ndescription: ${text}\npaths: src/**\n---\n`), "unresolved", text);
+    assert.equal(claude(`---\ndescription: ${text}\npaths: "**"\n---\n`), "listed", text);
+    assert.equal(claude(`---\ndescription: ${text}\n---\n`), "listed", text);
+  }
+  for (const text of ['"a b" # c', '"a\n  b"', "'it''s'", "Use when: x"]) {
+    assert.equal(claude(`---\ndescription: ${text}\npaths: src/**\n---\n`), null, text);
+  }
 
   // Cursor applies a rule to every chat only with `alwaysApply: true`.
   assert.equal(cursor("---\nalwaysApply: true\n---\n"), "listed");
@@ -207,6 +286,207 @@ test("follows Claude imports up front and skips AGENTS.md beside any root Claude
     assert.deepEqual(paths(at(1)), [".claude/CLAUDE.md", "AGENTS.md", "GEMINI.md"]);
     assert.equal(at(1).skipped, 0);
     assert.equal(at(1).onDemandTokens, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("splits what Claude Code loads at launch from what it loads for work in a folder", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-up-front-launch-");
+  const skill = (name) => `---\nname: ${name}\ndescription: The ${name} skill\n---\nBody.\n`;
+  const estimate = (text) => Math.ceil(Buffer.byteLength(text) / 4);
+  try {
+    put("CLAUDE.md", "");
+    put("AGENTS.md", "Shared.\n");
+    put(".claude/AGENTS.md", "Shared, in the Claude folder.\n@notes.md\n");
+    put(".claude/notes.md", "Notes.\n");
+    put(".claude/skills/root/SKILL.md", skill("root"));
+    put("pkg/.claude/skills/nested/SKILL.md", skill("nested"));
+    put("pkg/.claude/skills/broken/SKILL.md", "---\ndescription: [unread]\n---\nBody.\n");
+    put(".cursorignore", "dist\n");
+    const first = commit("An empty CLAUDE.md, .claude/AGENTS.md, and a nested skill folder");
+    const scoped = (text) => `---\npaths: src/**\n---\n${text}`;
+    put("CLAUDE.md", "Root.\n");
+    put(".claude/rules/always.md", "@../../docs/always.md\n@other.md\n");
+    put(".claude/rules/scoped.md", scoped("@../../docs/scoped.md\n"));
+    put(".claude/rules/other.md", scoped("@../../docs/other.md\n"));
+    put("pkg/.claude/rules/nested.md", "@../../../docs/nested.md\n");
+    for (const name of ["always", "scoped", "other", "nested"]) put(`docs/${name}.md`, `Imported by ${name}.\n`);
+    const second = commit("Rules that import");
+    put("CLAUDE.md", "@.claude/rules/scoped.md\n");
+    put(".claude/rules/always.md", "@../../AGENTS.md\n");
+    commit("Import a scoped rule from CLAUDE.md and AGENTS.md from a rule");
+    put("CLAUDE.md", "Root.\n");
+    put("CLAUDE.local.md", "@.claude/rules/scoped.md\n");
+    commit("Import a scoped rule from CLAUDE.local.md");
+
+    const report = await analyzeRepository(repo);
+    const revisions = expandRevisions(report);
+    const at = (index, provider) => upFrontContext(revisions[index].components, provider);
+    const paths = (context) => context.files.map((component) => component.path).sort();
+    const listing = (name) => estimate(`${name}\nThe ${name} skill`);
+
+    // An empty root Claude file does not hide AGENTS.md, and Claude Code reads .claude/AGENTS.md with it.
+    const launch = at(0, "claude");
+    assert.deepEqual(paths(launch), [".claude/AGENTS.md", ".claude/notes.md", "AGENTS.md", "CLAUDE.md"]);
+    assert.equal(launch.skipped, 0);
+    // Claude Code lists the skills of a nested .claude/skills later; an unreadable one there leaves nothing out.
+    assert.equal(launch.listingTokens, listing("root"));
+    assert.equal(launch.listingUnresolved, 0);
+    assert.ok(launch.onDemandTokens >= estimate(skill("nested")));
+    // Other tools keep .claude/AGENTS.md on demand, and their listings are not split by folder.
+    assert.deepEqual(paths(at(0, "codex")), ["AGENTS.md"]);
+    assert.ok(at(0, "codex").onDemandTokens > 0);
+    assert.deepEqual(paths(at(0, "cursor")), ["AGENTS.md"]);
+    assert.equal(at(0, "cursor").listingTokens, listing("root") + listing("nested"));
+    assert.equal(at(0, "cursor").listingUnresolved, 1);
+
+    // A root rule's imports load at launch, a path-scoped rule's too, but no path-scoped rule does; a
+    // nested rule's imports wait for work in its folder.
+    const rules = at(1, "claude");
+    assert.deepEqual(paths(rules), [
+      ".claude/rules/always.md",
+      "CLAUDE.md",
+      "docs/always.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
+    assert.ok(revisions[1].components.some(({ path, imported }) => path === "docs/nested.md" && imported));
+    // Both AGENTS.md files are skipped beside a CLAUDE.md with text.
+    assert.equal(rules.skipped, 2);
+    assert.equal(
+      rules.fileTokens + rules.onDemandTokens + rules.skippedTokens,
+      viewRevision(revisions[1], "claude").estimatedTokens,
+    );
+    // An import from an instruction file does load a path-scoped rule, and one from a rule loads AGENTS.md.
+    assert.deepEqual(paths(at(2, "claude")), [
+      ".claude/rules/always.md",
+      ".claude/rules/scoped.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
+    assert.equal(at(2, "claude").skipped, 1);
+    // Claude Code opens CLAUDE.local.md after the rules, so its import does not load a path-scoped one.
+    assert.deepEqual(paths(at(3, "claude")), [
+      ".claude/rules/always.md",
+      "AGENTS.md",
+      "CLAUDE.local.md",
+      "CLAUDE.md",
+      "docs/other.md",
+      "docs/scoped.md",
+    ]);
+
+    // The folder names this reads are ones a shareable report keeps.
+    const shareable = expandRevisions(redactReport(report));
+    for (const index of revisions.keys()) {
+      const { files, ...totals } = upFrontContext(shareable[index].components, "claude");
+      const { files: localFiles, ...local } = at(index, "claude");
+      assert.deepEqual(totals, local);
+      assert.equal(files.length, localFiles.length);
+    }
+    const claude = compareGitCommits(repo, first, second).upFront.find(({ provider }) => provider === "claude");
+    assert.equal(claude.before.tokens, launch.tokens);
+    assert.equal(claude.after.tokens, rules.tokens);
+  } finally {
+    cleanup();
+  }
+});
+
+test("counts the same imported files in analyze and diff when a rule meets a chain at the hop limit", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-up-front-hops-");
+  try {
+    put("README.md", "Base.\n");
+    const base = commit("No configuration");
+    // Claude Code opens CLAUDE.md first, so d.md is four hops out and its import is not followed.
+    put("CLAUDE.md", "@docs/a.md\n");
+    put("docs/a.md", "@b.md\n");
+    put("docs/b.md", "@c.md\n");
+    put("docs/c.md", "@d.md\n");
+    put("docs/d.md", "@e.md\n");
+    put("docs/e.md", "Past the limit.\n");
+    put(".claude/rules/rule.md", "@../../docs/d.md\n");
+    const head = commit("A rule imports the last file of a CLAUDE.md chain");
+
+    const report = await analyzeRepository(repo);
+    const { components } = expandRevisions(report).at(-1);
+    assert.ok(components.some(({ path }) => path === "docs/d.md"));
+    assert.ok(!components.some(({ path }) => path === "docs/e.md"));
+    const { files, ...totals } = upFrontContext(components, "claude");
+    const { after } = compareGitCommits(repo, base, head).upFront.find(({ provider }) => provider === "claude");
+    assert.deepEqual({ provider: "claude", ...after }, { ...totals, fileCount: files.length });
+  } finally {
+    cleanup();
+  }
+});
+
+test("counts a Claude rule up front whatever its name, and one whose paths do not scope it", async () => {
+  const { repo, git, put, commit, cleanup } = syntheticRepo("strata-up-front-rules-");
+  try {
+    put("CLAUDE.md", "Root.\n");
+    put(".claude/rules/api.md", '---\npaths:\n  - "src/**/*.ts"\n---\nAPI rule.\n');
+    commit("A scoped rule");
+    put(".claude/rules/api.md", "---\npaths:\n  - src/**/*.ts\n  - **/*.tsx\n---\nAPI rule.\n");
+    put(".claude/rules/all.md", '---\npaths: "**"\n---\nEverywhere.\n');
+    commit("Forget the quotes");
+    put(".claude/rules/api.md", '---\ndescription: "API" rule\npaths: src/**\n---\nAPI rule.\n');
+    git("rm", "-q", ".claude/rules/all.md");
+    commit("Break a quoted description");
+    git("rm", "-q", ".claude/rules/api.md");
+    put(".claude/rules/CLAUDE.md", "Rule one.\n@../../docs/guide.md\n");
+    put("docs/guide.md", "Guide.\n");
+    put(".claude/rules/CLAUDE.local.md", "Rule two.\n");
+    put(".claude/rules/team/AGENTS.md", "Rule three.\n");
+    put(".claude/rules/AGENTS.md", '---\npaths: "src/**"\n---\nRule four.\n');
+    put(".claude/rules/REVIEW.md", "Rule five.\n");
+    put(".claude/rules/AGENTS.override.md", "Rule six.\n");
+    put("pkg/.claude/rules/CLAUDE.md", "Nested rule.\n");
+    put(".cursorrules", "Legacy rules.\n");
+    put(".github/copilot-instructions.md", "Copilot root.\n");
+    commit("Name rules like instruction files");
+
+    const revisions = expandRevisions(await analyzeRepository(repo));
+    const at = (index, provider = "claude") => upFrontContext(revisions[index].components, provider);
+    const paths = (components) => components.map((component) => component.path).sort();
+    assert.deepEqual(paths(at(0).files), ["CLAUDE.md"]);
+    assert.deepEqual(paths(at(1).files), [".claude/rules/all.md", ".claude/rules/api.md", "CLAUDE.md"]);
+    assert.equal(at(1).unresolved, 0);
+    assert.deepEqual(paths(at(2).files), ["CLAUDE.md"]);
+    assert.equal(at(2).unresolved, 1);
+
+    // The scoped AGENTS.md and the nested rule load on demand; an import in a rule is still followed.
+    assert.deepEqual(paths(at(3).files), [
+      ".claude/rules/AGENTS.override.md",
+      ".claude/rules/CLAUDE.local.md",
+      ".claude/rules/CLAUDE.md",
+      ".claude/rules/REVIEW.md",
+      ".claude/rules/team/AGENTS.md",
+      "CLAUDE.md",
+      "docs/guide.md",
+    ]);
+    assert.equal(at(3).skipped, 0);
+    const rules = revisions[3].components.filter((component) => component.path.includes(".claude/rules/"));
+    assert.ok(rules.every(({ provider, category }) => provider === "claude" && category === "rules"));
+
+    // Codex and Cursor keep the files they read by name; Copilot reads the folder. None has them up front.
+    const rulesReadBy = (provider) =>
+      paths(viewRevision(revisions[3], provider).components).filter((path) => path.startsWith(".claude/rules/"));
+    const agents = [".claude/rules/AGENTS.md", ".claude/rules/team/AGENTS.md"];
+    assert.deepEqual(rulesReadBy("codex"), [".claude/rules/AGENTS.md", ".claude/rules/AGENTS.override.md", agents[1]]);
+    assert.deepEqual(rulesReadBy("cursor"), agents);
+    assert.equal(rulesReadBy("copilot").length, 6);
+    // The rules Codex reads are still counted with its own encoding, in `diff` as in `analyze`.
+    const counts = await analyzeRepository(repo, { providerPlan: localPlan() });
+    const codexCounted = counts.components.filter((component) => component.providerTokenCounts?.codex);
+    assert.deepEqual(paths(codexCounted), rulesReadBy("codex"));
+    const delta = await compareGitCommitsWithProviders(repo, "HEAD~1", "HEAD", { providerPlan: localPlan() });
+    const { afterTokens } = delta.providerTotals.find(({ provider }) => provider === "codex");
+    assert.ok(afterTokens > 0);
+    assert.equal(afterTokens, counts.revisions.at(-1).providerTokenTotals.codex);
+    assert.deepEqual(paths(at(3, "codex").files), []);
+    assert.deepEqual(paths(at(3, "cursor").files), []);
+    assert.deepEqual(paths(at(3, "copilot").files), [".github/copilot-instructions.md", "CLAUDE.md"]);
   } finally {
     cleanup();
   }
