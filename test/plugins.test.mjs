@@ -73,7 +73,7 @@ test("shows Claude plugins through time by state, without their sources or conte
 
     const report = await analyzeRepository(repo);
     const revisions = expandRevisions(report);
-    assert.equal(report.schemaVersion, 23);
+    assert.equal(report.schemaVersion, 24);
     assert.deepEqual(at(revisions[0]), {});
     assert.deepEqual(at(revisions[1]), {
       ".claude-plugin/marketplace.json": ["tools:catalog:1+1"],
@@ -100,7 +100,7 @@ test("shows Claude plugins through time by state, without their sources or conte
     assert.ok(!change.removed.some((ref) => ref.path === ".claude-plugin/marketplace.json"));
 
     const delta = compareGitCommits(repo, second, third);
-    assert.equal(delta.schemaVersion, 16);
+    assert.equal(delta.schemaVersion, 17);
     const markdown = renderPullRequestDelta(delta);
     assert.match(markdown, /Agent plugin references in tracked files: \*\*-2\*\* \(7 → 5\)/);
     assert.match(markdown, /Changed: `fmt@tools`, enabled → turned off \(`\.claude\/settings\.json`\)/);

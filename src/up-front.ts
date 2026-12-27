@@ -26,8 +26,13 @@ export interface UpFrontContext {
   fileTokens: number;
   /** Of `files`, those measured in source bytes only, whose text is not counted. */
   sourceOnly: number;
-  /** Listed tokens of the skill manifests the provider lists at the root; never part of `fileTokens`. */
+  /**
+   * Listed tokens of the skill manifests the provider lists at the root; never part of `fileTokens`.
+   * For Claude Code, what fits its listing budget, so it can be less than `listingFullTokens`.
+   */
   listingTokens: number;
+  /** The same listings in full, before Claude Code drops descriptions to fit its budget. */
+  listingFullTokens: number;
   /** Of those manifests, the ones whose listing is unresolved and left out of `listingTokens`. */
   listingUnresolved: number;
   /** `fileTokens` plus `listingTokens`: the stored text listed up front. */
@@ -55,7 +60,8 @@ export interface UpFrontContext {
  * `upFront: "listed"` that the provider reads by `providerReads` (`.claude/AGENTS.md` for Claude
  * only), its own root rules labeled the same way, and, for Claude, every file reached by `@path`
  * imports from those and from its path-scoped root rules, plus the listings of the skill manifests
- * it reads, for Claude those in the root `.claude/skills` only. Two defaults decide between root
+ * it reads, for Claude those in the root `.claude/skills` only, cut to
+ * the part that fits its listing budget. Two defaults decide between root
  * files: Claude Code reads `AGENTS.md` only without a non-empty root `CLAUDE.md`,
  * `.claude/CLAUDE.md`, or `CLAUDE.local.md`, and Codex reads a non-empty `AGENTS.override.md`
  * instead of `AGENTS.md`. Everything else the provider reads is on demand: nested instructions,
@@ -120,7 +126,11 @@ export function upFrontContext(
   // An import loads its target whoever owns it, so Claude keeps another tool's file it imports.
   const files = (provider === "claude" ? components : reads).filter((component) => kept.has(component.path));
   const fileTokens = files.reduce((sum, component) => sum + (component.estimatedTokens ?? 0), 0);
-  let listingTokens = 0;
+  // Claude Code lists skills in 1% of the context window: 30,000 characters for a 1M-token model. Its
+  // own skills take about 6,300 of them and keep their text; repository skills share the rest.
+  const listingBudget = 23_700;
+  let listingFullTokens = 0;
+  let listingCharacters = 0;
   let listingUnresolved = 0;
   let onDemandTokens = 0;
   let unresolved = 0;
@@ -130,7 +140,8 @@ export function upFrontContext(
     // Claude Code lists a skill in a nested `.claude/skills` only once it works in that folder.
     const lists = provider !== "claude" || component.skill?.root.startsWith(".claude/skills/");
     if (component.skill?.role === "manifest" && lists) {
-      listingTokens += component.skill.listing?.tokens ?? 0;
+      listingFullTokens += component.skill.listing?.tokens ?? 0;
+      listingCharacters += component.skill.listing?.characters ?? 0;
       if (component.skill.listing?.status === "unresolved") listingUnresolved += 1;
     }
     if (kept.has(component.path)) continue;
@@ -142,12 +153,19 @@ export function upFrontContext(
     onDemandTokens += component.estimatedTokens ?? 0;
     if (component.upFront === "unresolved" && counts(component)) unresolved += 1;
   }
+  // Over the budget it drops whole descriptions, starting with the skills used least, which a
+  // repository does not say. So this takes the share of the text that fits, not a choice of skills.
+  const listingTokens =
+    provider === "claude" && listingCharacters > listingBudget
+      ? Math.round((listingFullTokens * listingBudget) / listingCharacters)
+      : listingFullTokens;
   return {
     provider,
     files,
     fileTokens,
     sourceOnly: files.filter((component) => component.estimatedTokens === null).length,
     listingTokens,
+    listingFullTokens,
     listingUnresolved,
     tokens: fileTokens + listingTokens,
     onDemandTokens,

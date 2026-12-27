@@ -20,6 +20,7 @@ export const upFrontScript = `    // Up-front text follows the whole inventory u
       const unsure = entries.filter((entry) => entry.unresolved);
       if (unsure.length) notes.push('Maybe read at start, counted as when needed: ' + unsure.map((entry) => agentNames[entry.provider] + ' ' + plural(entry.unresolved, 'file')).join(', ') + '.');
       for (const entry of entries.filter((item) => item.skipped)) notes.push(agentNames[entry.provider] + ' skips AGENTS.md because ' + (entry.provider === 'claude' ? 'CLAUDE.md' : 'AGENTS.override.md') + ' exists (' + fmt(entry.skippedTokens) + ' tokens, left out).');
+      for (const entry of entries.filter((item) => item.listingTokens < item.listingFullTokens)) notes.push(agentNames[entry.provider] + ' drops skill descriptions to fit its listing budget: about ' + fmt(entry.listingTokens) + ' of ' + fmt(entry.listingFullTokens) + ' tokens are counted.');
       const unreadable = entries.filter((entry) => entry.listingUnresolved);
       if (unreadable.length) notes.push('Skills with unreadable descriptions, not counted: ' + unreadable.map((entry) => agentNames[entry.provider] + ' ' + fmt(entry.listingUnresolved)).join(', ') + '.');
       if (activeMeasure !== 'estimate') notes.push('Uses the report\u2019s ' + listingKind().slice(2, -1) + ', not ' + providerNames[activeMeasure] + ' counts.');

@@ -344,7 +344,7 @@ Without `--precise`, no repository content is sent.
 
 ### Report fields
 
-The report is schema version 23. Each field below first appeared in the version shown. "9 or earlier" marks a field that predates the recorded schema history. [Schema versions](decisions.md#schema-versions) describes each version's change.
+The report is schema version 24. Each field below first appeared in the version shown. "9 or earlier" marks a field that predates the recorded schema history. [Schema versions](decisions.md#schema-versions) describes each version's change.
 
 | Field                                                                                                | Meaning                                                                                                                                                                                       | Since version |
 | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -369,6 +369,7 @@ The report is schema version 23. Each field below first appeared in the version 
 | top-level `ignore`                                                                                   | the `--ignore` patterns, as given, whose paths every revision leaves out; omitted when there are none                                                                                         | 21            |
 | revision fields left out when they repeat the previous revision                                      | every total, `firstParent`, and empty `changes` are absent when they repeat the previous revision (`categoryTotals` and `firstParent` since 21); the first and last revision keep every field | 22            |
 | `plugins`; `pluginPackage`; `pluginPackagesLeftOut`; `pluginFilesUnread`                             | the plugins each file names; whether it packages a plugin; a partial clone's plugin packages left out                                                                                         | 23            |
+| `characters` on a Claude skill's `listing`                                                           | what the entry takes of Claude Code's listing budget                                                                                                                                          | 24            |
 
 ### Figures that are never added together
 
