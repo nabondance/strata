@@ -381,6 +381,7 @@ The report is schema version 24. Each field below first appeared in the version 
 | revision fields left out when they repeat the previous revision                                      | every total, `firstParent`, and empty `changes` are absent when they repeat the previous revision (`categoryTotals` and `firstParent` since 21); the first and last revision keep every field | 22            |
 | `plugins`; `pluginPackage`; `pluginPackagesLeftOut`; `pluginFilesUnread`                             | the plugins each file names; whether it packages a plugin; a partial clone's plugin packages left out                                                                                         | 23            |
 | `link` (`at`, `target`) on components                                                                | the symlink a Claude skill or `CLAUDE.md` is reached through, and the real file, whose text is counted once                                                                                   | 24            |
+| `characters` on a Claude skill's `listing`                                                           | what the entry takes of Claude Code's listing budget                                                                                                                                          | 24            |
 
 ### Figures that are never added together
 

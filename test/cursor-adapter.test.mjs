@@ -171,6 +171,7 @@ test("recognizes Cursor configuration, and has Cursor read other tools' files on
     assert.deepEqual(listing(".claude/skills/review/SKILL.md"), {
       status: "listed",
       tokens: Math.ceil(Buffer.byteLength("review\nReview the change.") / 4),
+      characters: "- review: Review the change.\n".length,
     });
     assert.deepEqual(
       revisions[1].skillGroups.map(({ root, provider, resourceCount }) => [root, provider, resourceCount]),

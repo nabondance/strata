@@ -10,6 +10,8 @@ import { redactReport } from "../dist/privacy.js";
 import { viewRevision } from "../dist/provider-view.js";
 import { renderHtml } from "../dist/report.js";
 import { listingText, readFrontmatter } from "../dist/skill-listing.js";
+import { upFrontContext } from "../dist/up-front.js";
+import { loadReportUi } from "./report-ui.mjs";
 import { syntheticRepo } from "./synthetic-repo.mjs";
 
 test("reads the listed name and description from the frontmatter subset", () => {
@@ -114,12 +116,17 @@ test("measures each manifest's listing separately from its stored tokens", async
     const report = await analyzeRepository(repo);
     assert.equal(report.schemaVersion, 24);
     const listing = (path) => report.components.find((component) => component.path === path)?.skill?.listing;
-    const reviewListing = { status: "listed", tokens: estimate("review\nReview this project carefully.") };
+    const reviewListing = {
+      status: "listed",
+      tokens: estimate("review\nReview this project carefully."),
+      characters: "- review: Review this project carefully.\n".length,
+    };
     assert.deepEqual(listing(".claude/skills/review/SKILL.md"), reviewListing);
     // The skill is listed by its directory name, so a rename changes the listing but not the file.
     assert.deepEqual(listing(".claude/skills/code-review/SKILL.md"), {
       status: "listed",
       tokens: estimate("code-review\nReview this project carefully."),
+      characters: "- code-review: Review this project carefully.\n".length,
     });
     assert.deepEqual(listing(".claude/skills/deploy/SKILL.md"), { status: "hidden", tokens: 0 });
     assert.deepEqual(listing(".claude/skills/broken/SKILL.md"), { status: "unresolved", tokens: null });
@@ -241,6 +248,56 @@ test("measures each manifest's listing separately from its stored tokens", async
       cli.stderr,
       /Skills: \d+ tokens of names and descriptions, \d+ in the skill files\. 2 manifests have frontmatter Strata could not read and are not counted\./,
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test("counts the skill listings Claude Code can fit in its budget at session start", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-listing-budget-");
+  const add = (from, to) => {
+    for (let index = from; index < to; index += 1) {
+      const description = `Use <x> ${"y".repeat(392)}`;
+      put(`.claude/skills/s${100 + index}/SKILL.md`, `---\ndescription: ${description}\n---\nBody.\n`);
+    }
+  };
+  try {
+    // Each entry takes 415 characters, `<` and `>` escaped, so 57 fit in 23,700.
+    put(".cursorignore", "dist\n");
+    add(0, 57);
+    const base = commit("Skills that fit");
+    add(57, 120);
+    const head = commit("More skills than fit");
+
+    const report = await analyzeRepository(repo);
+    const [fits, over] = expandRevisions(report);
+    const manifest = fits.components.find((component) => component.skill);
+    assert.deepEqual(manifest.skill.listing, { status: "listed", tokens: 102, characters: 415 });
+    const within = upFrontContext(fits.components, "claude");
+    assert.equal(within.listingTokens, 57 * 102);
+    assert.equal(within.listingFullTokens, 57 * 102);
+    const claude = upFrontContext(over.components, "claude");
+    assert.equal(claude.listingFullTokens, 120 * 102);
+    assert.equal(claude.listingTokens, Math.round((23_700 / 415) * 102));
+    assert.equal(claude.tokens, claude.listingTokens);
+    // The listings themselves are not cut, and neither is what another tool lists of the same skills.
+    assert.equal(over.skillListingTokens, 120 * 102);
+    assert.equal(upFrontContext(over.components, "cursor").listingTokens, 120 * 102);
+    // Aliases change the order of the skills, not the figure.
+    const shared = expandRevisions(redactReport(report)).at(-1);
+    assert.equal(upFrontContext(shared.components, "claude").listingTokens, claude.listingTokens);
+
+    const delta = compareGitCommits(repo, base, head);
+    const { before, after } = delta.upFront.find(({ provider }) => provider === "claude");
+    assert.deepEqual([before.listingTokens, after.listingTokens], [within.listingTokens, claude.listingTokens]);
+    const note = `Claude Code drops skill descriptions to fit its listing budget: about ${within.tokens} → ${claude.tokens} of ${within.tokens} → ${120 * 102} tokens are counted.`;
+    assert.ok(renderPullRequestDelta(delta).includes(note));
+    const cli = spawnSync(process.execPath, [resolve("dist/cli.js"), "analyze", repo, "-o", "-", "-f", "json"], {
+      encoding: "utf8",
+    });
+    assert.match(cli.stderr, /Claude Code drops skill descriptions .*: about 5825 of 12240 tokens are counted\./);
+    const panelNote = loadReportUi(renderHtml(report)).get("upfront-note").textContent;
+    assert.match(panelNote, /drops skill descriptions .*: about 5,825 of 12,240 tokens/);
   } finally {
     cleanup();
   }

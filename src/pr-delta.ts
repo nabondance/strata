@@ -473,6 +473,13 @@ function upFrontLines(delta: PullRequestDelta): string[] {
     ),
     "",
   ];
+  for (const { provider, before, after } of changed) {
+    if (before.listingTokens === before.listingFullTokens && after.listingTokens === after.listingFullTokens) continue;
+    lines.push(
+      `${sessionProviderNames[provider]} drops skill descriptions to fit its listing budget: about ${before.listingTokens} → ${after.listingTokens} of ${before.listingFullTokens} → ${after.listingFullTokens} tokens are counted.`,
+      "",
+    );
+  }
   const unresolved = changed.filter(
     ({ before, after }) => before.unresolved || after.unresolved || before.listingUnresolved || after.listingUnresolved,
   );

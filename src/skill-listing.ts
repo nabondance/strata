@@ -13,6 +13,11 @@ export interface SkillListing {
   status: "listed" | "hidden" | "unresolved";
   /** Tokens of the listed text under the report's measurement: 0 when hidden, null when unresolved. */
   tokens: number | null;
+  /**
+   * For a skill Claude Code lists, how much of its listing budget the entry takes, in UTF-16 units
+   * with the line break, as Claude Code writes it: `- name: description`, with `<` and `>` escaped.
+   */
+  characters?: number;
 }
 
 /** Claude Code cuts the combined `description` and `when_to_use` to this many UTF-16 units. */
@@ -265,6 +270,12 @@ export function listingText(text: string, provider: Provider, directoryName: str
   return `${name}\n${cut(listed, claudeDescriptionLimit, "…")}`;
 }
 
+/** What an entry takes of Claude Code's listing budget, from a listing's name and description. */
+function claudeCharacters(listed: string): number {
+  // `- ` before the name, `: ` in place of the line break, and a line break after the entry.
+  return listed.length + 4 + 3 * (listed.match(/[<>]/g)?.length ?? 0);
+}
+
 /** One manifest Strata cannot read must not stop the analysis, so any failure leaves it unresolved. */
 function safeListingText(text: string, provider: Provider, directoryName: string): string | null {
   try {
@@ -299,7 +310,11 @@ export class SkillListings implements ContentUse {
           ? { status: "unresolved", tokens: null }
           : listed === ""
             ? { status: "hidden", tokens: 0 }
-            : { status: "listed", tokens: this.measurer.count(Buffer.from(listed, "utf8")) },
+            : {
+                status: "listed",
+                tokens: this.measurer.count(Buffer.from(listed, "utf8")),
+                ...(provider === "claude" ? { characters: claudeCharacters(listed) } : {}),
+              },
       );
     }
   }
