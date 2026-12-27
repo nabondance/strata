@@ -412,7 +412,7 @@ test("follows imports through symlinks and lists the path a missing import names
         "@docs/five.md",
         "@docs/out.md",
         "@.claude/rules/linked.md",
-        "@x<img>.md",
+        "@x<img/src>.md",
       ].join("\n"),
     );
     put("docs/style.md", "Style.\n");
@@ -452,7 +452,7 @@ test("follows imports through symlinks and lists the path a missing import names
       { line: 4, target: "docs/five.md" },
       { line: 5, target: "docs/out.md" },
       { line: 6, target: ".claude/rules/linked.md", symlinkTarget: "shared/rule.md" },
-      { line: 7, target: "x<img>.md" },
+      { line: 7, target: "x<img/src>.md" },
     ]);
     // While the guide is a file, the import reaches it; once it is a link, the import reaches the file it leads to.
     assert.deepEqual(linkLines(revisions[0], importLinks), [
@@ -462,7 +462,7 @@ test("follows imports through symlinks and lists the path a missing import names
       "CLAUDE.md:4 -> docs/five.md missing",
       "CLAUDE.md:5 -> docs/out.md missing",
       "CLAUDE.md:6 -> .claude/rules/linked.md → shared/rule.md resolved",
-      "CLAUDE.md:7 -> x<img>.md missing",
+      "CLAUDE.md:7 -> x<img/src>.md missing",
     ]);
     assert.equal(linkLines(revisions[1], importLinks)[0], "CLAUDE.md:1 -> docs/style.md → shared/style.md resolved");
     assert.deepEqual(
@@ -487,14 +487,14 @@ test("follows imports through symlinks and lists the path a missing import names
 
     // The imports table shows each target, the link and its file for a symlink; repository text stays escaped.
     const html = renderHtml(report);
-    assert.doesNotMatch(html, /x<img>/);
+    assert.doesNotMatch(html, /x<img\/src>/);
     const ui = loadReportUi(html);
     const rows = ui.get("imports").children.map((row) => row.children.map((cell) => cell.textContent).join(" | "));
     assert.deepEqual(rows, [
       "CLAUDE.md | 2 | mastra/server | 1 | missing",
       "CLAUDE.md | 4 | docs/five.md | 1 | missing",
       "CLAUDE.md | 5 | docs/out.md | 1 | missing",
-      "CLAUDE.md | 7 | x<img>.md | 1 | missing",
+      "CLAUDE.md | 7 | x<img/src>.md | 1 | missing",
       "CLAUDE.md | 1 | docs/style.md → shared/style.md | 1 | resolved",
       "CLAUDE.md | 3 | docs/four.md → shared/four.md | 1 | resolved",
       "CLAUDE.md | 6 | .claude/rules/linked.md → shared/rule.md | 1 | resolved",
@@ -518,6 +518,62 @@ test("follows imports through symlinks and lists the path a missing import names
     assert.ok(
       sharedRows.every((target) => new RegExp(`^${aliasedPath}( → ${aliasedPath})?$`).test(target)),
       sharedRows.join(),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("reads imports in the text Claude Code reads, in history and in a diff", async () => {
+  const { repo, put, commit, cleanup } = syntheticRepo("strata-import-text-");
+  try {
+    put("CLAUDE.md", "Root.\n");
+    for (const name of ["front", "block", "bold", "link", "note", "quote"]) put(`docs/${name}.md`, `${name}.\n`);
+    const first = commit("Add docs nothing imports");
+    put(
+      "CLAUDE.md",
+      [
+        "---",
+        "owner: @docs/front.md",
+        "---",
+        "<important>",
+        "Read @docs/block.md",
+        "</important>",
+        "",
+        "**See @docs/bold.md** and [the guide @docs/link.md](https://example.com)",
+        "",
+        "<!-- Secret note --> @docs/note.md",
+        "",
+        '"See @docs/quote.md", "ask @alice", **ask @bob**, [ask @carol](https://example.com/x), @dave</b>',
+      ].join("\n"),
+    );
+    const second = commit("Import the docs");
+    const report = await analyzeRepository(repo);
+    const root = expandRevisions(report)[1].components.find(({ path }) => path === "CLAUDE.md");
+    // The quote stays in the path, so that import names no file. A bare word is never stored, and no
+    // text around an import is.
+    assert.deepEqual(root.imports, [
+      { line: 8, target: "docs/bold.md" },
+      { line: 8, target: "docs/link.md" },
+      { line: 10, target: "docs/note.md" },
+      { line: 12, target: 'docs/quote.md"' },
+      { line: 12, target: null },
+      { line: 12, target: null },
+      { line: 12, target: null },
+      { line: 12, target: null },
+    ]);
+    assert.doesNotMatch(JSON.stringify(report), /alice|bob|carol|dave|example|Secret|guide|owner|Read/);
+    const imported = ["docs/bold.md", "docs/link.md", "docs/note.md"];
+    assert.deepEqual(
+      expandRevisions(report)[1]
+        .components.filter((component) => component.imported)
+        .map(({ path }) => path),
+      imported,
+    );
+    const { comparison } = compareGitCommits(repo, first, second);
+    assert.deepEqual(
+      comparison.components.filter(({ kind }) => kind === "added").map(({ path }) => path),
+      imported,
     );
   } finally {
     cleanup();
