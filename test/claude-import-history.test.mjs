@@ -173,7 +173,7 @@ test("resolves Claude @path imports per revision against the tracked tree", asyn
       importLinks(revisions[6].components).find(({ source }) => source === "AGENTS.md").symlink,
       "docs/common.md",
     );
-    // A recognized rule reached by an import passes its own imports on.
+    // A rule reached by an import passes its own imports on, as a hop on that chain rather than a chain of its own.
     assert.equal(at(revisions[7])["docs/from-rule.md"], "imported");
     assert.equal(at(revisions[7])[".claude/rules/style.md"], "");
     assert.ok(links(revisions[7]).includes(".claude/rules/style.md -> docs/from-rule.md resolved"));

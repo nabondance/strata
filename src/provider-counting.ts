@@ -27,9 +27,10 @@ export const providerName: Record<CountedProvider, string> = { claude: "Claude",
 const providerRequestConcurrency = 8;
 
 /**
- * The providers to count a file under: its own provider, or a shared file's readers. A Gemini
- * context file is counted for Gemini only when its blob is present in some revision whose settings
- * make Gemini read it, so versions Gemini never reads are not sent to its API.
+ * The providers to count a file under: its own provider and its readers, such as Codex for an
+ * `AGENTS.md` in `.claude/rules`. A Gemini context file is counted for Gemini only when its blob is
+ * present in some revision whose settings make Gemini read it, so versions Gemini never reads are
+ * not sent to its API.
  */
 const noBlobs = new Set<string>();
 
@@ -40,7 +41,7 @@ export function countedProviders(
 ): CountedProvider[] {
   const { provider, instructionalText, readers = [], contextFile } = file.classification;
   if (!instructionalText) return [];
-  const read = new Set(provider === "shared" ? readers : [provider]);
+  const read = new Set([provider, ...readers]);
   if (contextFile) {
     if (geminiBlobs.has(file.blob)) read.add("gemini");
     else read.delete("gemini");

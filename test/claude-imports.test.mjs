@@ -201,9 +201,6 @@ test("follows imports from the roots by the shortest chain, up to four hops", ()
     [
       ["CLAUDE.md", "a.md", 1, "resolved"],
       ["CLAUDE.md", "c.md", 1, "resolved"],
-      ["CLAUDE.local.md", null, 1, "external"],
-      ["CLAUDE.local.md", "gone.md", 1, "missing"],
-      ["CLAUDE.local.md", null, 1, "missing"],
       ["a.md", "b.md", 2, "resolved"],
       ["c.md", "d.md", 2, "resolved"],
       ["b.md", "c.md", 3, "resolved"],
@@ -212,6 +209,9 @@ test("follows imports from the roots by the shortest chain, up to four hops", ()
       ["f.md", "g.md", 5, "depth-limit"],
       // Claude Code does not expand a file past the limit, so its external import is past the limit too.
       ["f.md", null, 5, "depth-limit"],
+      ["CLAUDE.local.md", null, 1, "external"],
+      ["CLAUDE.local.md", "gone.md", 1, "missing"],
+      ["CLAUDE.local.md", null, 1, "missing"],
     ],
   );
   assert.ok(links.every((link) => link.kind === "links to" && link.evidence === "claude-import"));
@@ -219,8 +219,8 @@ test("follows imports from the roots by the shortest chain, up to four hops", ()
   assert.deepEqual(
     links.filter((link) => link.external).map(({ source, line, status }) => [source, line, status]),
     [
-      ["CLAUDE.local.md", 4, "external"],
       ["f.md", 2, "depth-limit"],
+      ["CLAUDE.local.md", 4, "external"],
     ],
   );
   // `importLinks` is embedded in the HTML report, so it keeps its own copy of the limit; they must agree.
@@ -228,7 +228,7 @@ test("follows imports from the roots by the shortest chain, up to four hops", ()
   assert.ok(importLinks.toString().includes(`maxHops = ${maxImportHops}`));
 });
 
-test("starts at AGENTS.md only where no CLAUDE.md chain reaches it", () => {
+test("starts at CLAUDE.md, rules, then CLAUDE.local.md, and apart from them at AGENTS.md", () => {
   const agents = { provider: "shared", category: "instructions", contextFile: "agents-md", importRoot: true };
   const imported = { provider: "claude", category: "instructions", imported: true };
   const chain = [
@@ -257,6 +257,48 @@ test("starts at AGENTS.md only where no CLAUDE.md chain reaches it", () => {
     "c.md 4 resolved",
     "d.md 5 depth-limit",
   ]);
+  // AGENTS.md still starts its own chain when a rule imports it, and an imported rule starts none.
+  const rule = { path: ".claude/rules/r.md", provider: "claude", category: "rules", importRoot: true };
+  assert.deepEqual(hops([{ ...rule, imports: [{ line: 1, target: "AGENTS.md" }] }, ...chain]), [
+    ".claude/rules/r.md 1 resolved",
+    ...hops(chain),
+  ]);
+  assert.deepEqual(
+    hops([
+      { ...rule, imports: [{ line: 1, target: "e.md" }] },
+      { ...claude, imports: [{ line: 1, target: rule.path }] },
+      { path: "e.md", ...imported },
+    ]),
+    ["CLAUDE.md 1 resolved", ".claude/rules/r.md 2 resolved"],
+  );
+  // Each file is expanded once, in the order Claude Code opens the starts: a rule's chain
+  // reaches d.md at the limit, so an import of d.md in CLAUDE.local.md does not take that chain further.
+  const files = chain.slice(1);
+  const local = { path: "CLAUDE.local.md", provider: "claude", category: "instructions", importRoot: true };
+  assert.deepEqual(
+    hops([
+      { ...local, imports: [{ line: 1, target: "d.md" }] },
+      { ...rule, imports: [{ line: 1, target: "a.md" }] },
+      ...files,
+    ]),
+    [
+      ".claude/rules/r.md 1 resolved",
+      "a.md 2 resolved",
+      "b.md 3 resolved",
+      "c.md 4 resolved",
+      "d.md 5 depth-limit",
+      "CLAUDE.local.md 1 resolved",
+    ],
+  );
+  // AGENTS.md is expanded apart, so a file a rule reaches further out keeps AGENTS.md's shorter chain.
+  assert.deepEqual(
+    hops([
+      { ...chain[0], imports: [{ line: 1, target: "d.md" }] },
+      { ...rule, imports: [{ line: 1, target: "a.md" }] },
+      ...files,
+    ]).filter((link) => link.startsWith("d.md")),
+    ["d.md 2 resolved"],
+  );
   // A cycle ends where a file is already reached.
   assert.deepEqual(hops([{ ...chain[0], imports: [{ line: 1, target: "AGENTS.md" }] }]), ["AGENTS.md 1 resolved"]);
 });

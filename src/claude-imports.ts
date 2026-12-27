@@ -411,6 +411,7 @@ export interface SymlinkEvent {
 
 const entry = (path: string, classification: Classification, imports: ClaudeImport[] | undefined): Importing => ({
   path,
+  category: classification.category,
   ...(classification.contextFile ? { contextFile: classification.contextFile } : {}),
   ...(classification.importRoot ? { importRoot: true as const } : {}),
   ...(imports?.length ? { imports } : {}),
@@ -635,7 +636,7 @@ export async function addImportedFiles(
  * The files Claude imports in one commit's tree that the path rules do not recognize. The imports
  * of each file version read on the way are added to `parsed`, keyed by path and blob, and each blob
  * read is handed to `onRead`. Each pass adds the tree's files that `importLinks` finds imported but
- * missing, until none are left. An import of a symlink in the tree is followed, for up to
+ * missing, until none are left; those the last pass does not reach are left out. An import of a symlink in the tree is followed, for up to
  * `maxSymlinks` links, to the regular file it leads to, which is set as its `symlinkTarget` in
  * `parsed`; so `parsed` must hold this tree's imports only.
  */
@@ -707,7 +708,11 @@ export function treeImports(
       imported.push(file);
       added = true;
     }
-    if (!added && !relinked && !unread.length) return imported;
+    if (!added && !relinked && !unread.length) {
+      // A file read on a later pass can put one added earlier past the hop limit, so keep what is reached now.
+      const reached = new Set(links.flatMap((link) => (link.status === "resolved" ? [link.target] : [])));
+      return imported.filter((file) => reached.has(file.path));
+    }
     parseVersions(repo, unread, parsed, onRead);
   }
 }
