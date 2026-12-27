@@ -49,13 +49,7 @@ export type McpServers = { status: "listed"; servers: McpServer[] } | { status: 
  * off. These are separate facts: enabled is not installed, and defined is not active.
  */
 export type PluginState =
-  | "enabled"
-  | "disabled"
-  | "configured"
-  | "defined"
-  | "catalog"
-  | "marketplace"
-  | "skills-folder";
+  "enabled" | "disabled" | "configured" | "defined" | "catalog" | "marketplace" | "skills-folder";
 
 /**
  * How many plugins a marketplace file lists: `local` has a relative path as its source, resolved
@@ -104,7 +98,7 @@ export interface Component {
   imported?: true;
   /** The `@path` imports in this version of a file whose imports Claude Code can expand, in source order. */
   imports?: ClaudeImport[];
-  /** On a `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` with `imports`: Claude Code starts expanding imports here. */
+  /** On a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, or Claude rule with `imports`: Claude Code starts expanding imports here. */
   importRoot?: true;
   /**
    * On a root instruction file, or a root rule whose frontmatter loads it at launch: its readers keep
