@@ -397,7 +397,7 @@ const linkLines = (revision, importLinks) =>
   );
 
 test("follows imports through symlinks and lists the path a missing import names", async () => {
-  const { treeImports } = await import("../dist/claude-imports.js");
+  const { maxSymlinks, treeImports } = await import("../dist/claude-imports.js");
   const { listTree } = await import("../dist/git.js");
   const { trackedFile } = await import("../dist/inventory.js");
   const { importLinks } = await import("../dist/import-links.js");
@@ -408,27 +408,25 @@ test("follows imports through symlinks and lists the path a missing import names
       [
         "@docs/style.md: The style guide",
         "- @mastra/server is a package, not a file.",
-        "@docs/four.md",
-        "@docs/five.md",
+        "@docs/long.md",
+        "@docs/longer.md",
         "@docs/out.md",
         "@.claude/rules/linked.md",
         "@x<img/src>.md",
       ].join("\n"),
     );
     put("docs/style.md", "Style.\n");
-    put("shared/four.md", "Four links away.\n");
-    put("shared/five.md", "Five links away.\n");
+    put("shared/long.md", "At the end of a long chain.\n");
+    put("shared/longer.md", "One link too far.\n");
     put("shared/rule.md", "A rule kept outside the rules folder.\n");
-    // Four links in a row are followed; a fifth is not.
-    link(repo, "docs/four.md", "l1.md");
-    link(repo, "docs/l1.md", "l2.md");
-    link(repo, "docs/l2.md", "l3.md");
-    link(repo, "docs/l3.md", "../shared/four.md");
-    link(repo, "docs/five.md", "m1.md");
-    link(repo, "docs/m1.md", "m2.md");
-    link(repo, "docs/m2.md", "m3.md");
-    link(repo, "docs/m3.md", "m4.md");
-    link(repo, "docs/m4.md", "../shared/five.md");
+    // As many links in a row as macOS follows; one more is not followed.
+    const chain = (name, links) => {
+      const step = (index) => (index ? `${name}-${index}.md` : `${name}.md`);
+      for (let index = 1; index < links; index += 1) link(repo, `docs/${step(index - 1)}`, step(index));
+      link(repo, `docs/${step(links - 1)}`, `../shared/${name}.md`);
+    };
+    chain("long", maxSymlinks);
+    chain("longer", maxSymlinks + 1);
     // A link may not leave the repository.
     link(repo, "docs/out.md", "../../outside.md");
     // A recognized path that is a symlink is not inventoried, but an import of it reaches its file.
@@ -443,13 +441,13 @@ test("follows imports through symlinks and lists the path a missing import names
     const revisions = expandRevisions(report);
     assert.deepEqual(
       revisions[0].components.map(({ path, imported }) => `${path}${imported ? " (imported)" : ""}`),
-      ["CLAUDE.md", "docs/style.md (imported)", "shared/four.md (imported)", "shared/rule.md (imported)"],
+      ["CLAUDE.md", "docs/style.md (imported)", "shared/long.md (imported)", "shared/rule.md (imported)"],
     );
     assert.deepEqual(revisions[0].components[0].imports, [
       { line: 1, target: "docs/style.md", symlinkTarget: "shared/style.md" },
       { line: 2, target: "mastra/server" },
-      { line: 3, target: "docs/four.md", symlinkTarget: "shared/four.md" },
-      { line: 4, target: "docs/five.md" },
+      { line: 3, target: "docs/long.md", symlinkTarget: "shared/long.md" },
+      { line: 4, target: "docs/longer.md" },
       { line: 5, target: "docs/out.md" },
       { line: 6, target: ".claude/rules/linked.md", symlinkTarget: "shared/rule.md" },
       { line: 7, target: "x<img/src>.md" },
@@ -458,8 +456,8 @@ test("follows imports through symlinks and lists the path a missing import names
     assert.deepEqual(linkLines(revisions[0], importLinks), [
       "CLAUDE.md:1 -> docs/style.md resolved",
       "CLAUDE.md:2 -> mastra/server missing",
-      "CLAUDE.md:3 -> docs/four.md → shared/four.md resolved",
-      "CLAUDE.md:4 -> docs/five.md missing",
+      "CLAUDE.md:3 -> docs/long.md → shared/long.md resolved",
+      "CLAUDE.md:4 -> docs/longer.md missing",
       "CLAUDE.md:5 -> docs/out.md missing",
       "CLAUDE.md:6 -> .claude/rules/linked.md → shared/rule.md resolved",
       "CLAUDE.md:7 -> x<img/src>.md missing",
@@ -492,18 +490,18 @@ test("follows imports through symlinks and lists the path a missing import names
     const rows = ui.get("imports").children.map((row) => row.children.map((cell) => cell.textContent).join(" | "));
     assert.deepEqual(rows, [
       "CLAUDE.md | 2 | mastra/server | 1 | missing",
-      "CLAUDE.md | 4 | docs/five.md | 1 | missing",
+      "CLAUDE.md | 4 | docs/longer.md | 1 | missing",
       "CLAUDE.md | 5 | docs/out.md | 1 | missing",
       "CLAUDE.md | 7 | x<img/src>.md | 1 | missing",
       "CLAUDE.md | 1 | docs/style.md → shared/style.md | 1 | resolved",
-      "CLAUDE.md | 3 | docs/four.md → shared/four.md | 1 | resolved",
+      "CLAUDE.md | 3 | docs/long.md → shared/long.md | 1 | resolved",
       "CLAUDE.md | 6 | .claude/rules/linked.md → shared/rule.md | 1 | resolved",
     ]);
     assert.equal(ui.get("imports-count").textContent, "7 · 4 unresolved");
 
     // A shareable report aliases missing targets and symlink files like any path, and keeps the same links.
     const shareable = redactReport(report);
-    assert.doesNotMatch(JSON.stringify(shareable), /mastra|server|docs|shared\/|style|four\.md|five\.md|linked|img/);
+    assert.doesNotMatch(JSON.stringify(shareable), /mastra|server|docs|shared\/|style|long|linked|img/);
     const redacted = expandRevisions(shareable);
     for (const [index, revision] of revisions.entries()) {
       assert.deepEqual(

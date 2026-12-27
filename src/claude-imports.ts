@@ -3,7 +3,7 @@ import { type Classification, classify } from "./adapters.js";
 import { blobSizes, gitTokens, readBlobs, type TreeEntry } from "./git.js";
 import { type Ignored, ignoreNothing } from "./ignore.js";
 import { importLinks } from "./import-links.js";
-import { type TrackedFile, versionKey } from "./inventory.js";
+import { realPath, type TrackedFile, versionKey } from "./inventory.js";
 import type { ClaudeImport } from "./model.js";
 
 /** Claude Code follows imports this many hops from a root file; the files at the last hop are loaded. */
@@ -308,7 +308,8 @@ export function importedClassification(path: string): Classification {
     : { provider: "claude", category: "other", instructionalText: false, imported: true };
 }
 
-const key = versionKey;
+/** The key of a file version's imports. A linked file's resolve from the file the link leads to, so it is keyed by that path. */
+const key = (file: { path: string; blob: string; link?: TrackedFile["link"] }) => versionKey(realPath(file), file.blob);
 
 /**
  * Whether a target can name a file. The repository root or a path ending in `/` cannot, and a
@@ -319,8 +320,11 @@ const fileLike = (path: string) => path !== "." && !path.endsWith("/");
 /** Called with each blob import parsing reads, so other work on the same content need not read it again. */
 export type OnRead = (blob: string, body: Buffer) => void;
 
-/** Claude Code reads an imported symlink's file; Strata follows at most this many links in a row. */
-export const maxSymlinks = 4;
+/**
+ * The most symlinks followed to one file, by an import or by `links.ts`: macOS stops at 32, the lowest
+ * of the common limits.
+ */
+export const maxSymlinks = 32;
 
 /**
  * The repository path a Git symlink at `path` points to, resolved against the link's directory, or
@@ -333,8 +337,8 @@ export function symlinkDestination(text: string, path: string): string | null {
   return resolved === ".." || resolved.startsWith("../") || !fileLike(resolved) ? null : resolved;
 }
 
-/** The text of symlink blobs, or null for one that is not valid UTF-8. Nothing else reads these blobs. */
-function readLinks(repo: string, blobs: Iterable<string>, texts: Map<string, string | null>): void {
+/** The text of symlink blobs, or null for one that is not valid UTF-8. */
+export function readLinks(repo: string, blobs: Iterable<string>, texts: Map<string, string | null>): void {
   const pending = [...new Set(blobs)].filter((blob) => !texts.has(blob));
   if (!pending.length) return;
   const sizes = blobSizes(repo, pending);
@@ -371,12 +375,12 @@ function addSymlinkTargets(parsed: Map<string, ClaudeImport[]>, followed: Map<st
  */
 function parseVersions(
   repo: string,
-  versions: Iterable<{ path: string; blob: string }>,
+  versions: Iterable<{ path: string; blob: string; link?: TrackedFile["link"] }>,
   parsed: Map<string, ClaudeImport[]>,
   onRead?: OnRead,
   shaped?: Set<string>,
 ): void {
-  const pending = [...versions].filter(({ path, blob }) => !parsed.has(key(path, blob)));
+  const pending = [...versions].filter((version) => !parsed.has(key(version)));
   if (!pending.length) return;
   const blobs = [...new Set(pending.map(({ blob }) => blob))];
   const sizes = blobSizes(repo, blobs);
@@ -390,9 +394,9 @@ function parseVersions(
       texts.set(blob, null);
     }
   }
-  for (const { path, blob } of pending) {
-    const text = texts.get(blob);
-    parsed.set(key(path, blob), text ? readImports(text, path, shaped) : []);
+  for (const version of pending) {
+    const text = texts.get(version.blob);
+    parsed.set(key(version), text ? readImports(text, realPath(version), shaped) : []);
   }
 }
 
@@ -504,9 +508,9 @@ export interface ImportDelta {
   removed: string[];
   written: TrackedFile[];
   /**
-   * Recognized paths that became or stayed a symlink, with the link's blob, or stopped being one
-   * (`null`). Analysis reads these from its own history log, so following an import of a recognized
-   * path needs no other.
+   * Paths that became or stayed a symlink, with the link's blob, or stopped being one (`null`).
+   * Analysis reads these from its own history log, so following an import of a recognized path needs
+   * no other.
    */
   links?: SymlinkEvent[];
 }
@@ -517,8 +521,12 @@ export interface SymlinkEvent {
   link: string | null;
 }
 
-const entry = (path: string, classification: Classification, imports: ClaudeImport[] | undefined): Importing => ({
+const entry = (
+  { path, classification, link }: Pick<TrackedFile, "path" | "classification" | "link">,
+  imports: ClaudeImport[] | undefined,
+): Importing => ({
   path,
+  ...(link ? { link } : {}),
   category: classification.category,
   ...(classification.contextFile ? { contextFile: classification.contextFile } : {}),
   ...(classification.importRoot ? { importRoot: true as const } : {}),
@@ -563,8 +571,8 @@ export async function addImportedFiles(
 
   const candidates = new Map<string, PathEvent[]>();
   const candidateVersions = new Map<string, Set<string>>();
-  // Every symlink blob each path had, and the text of each. A recognized path's links come from
-  // analysis's own history log; an unrecognized path's from `lookUp`.
+  // Every symlink blob each path had, and the text of each. The links Git's log showed come from
+  // analysis's own history; `lookUp` finds an unrecognized path's again.
   const linkVersions = new Map<string, Set<string>>();
   const addLink = (path: string, link: string) => {
     const links = linkVersions.get(path) ?? new Set<string>();
@@ -630,11 +638,11 @@ export async function addImportedFiles(
 
   const targets = new Set<string>();
   const symlinkTargets = new Map<string, string>();
-  let frontier: Array<{ path: string; blob: string }> = roots;
+  let frontier: Array<Parameters<typeof key>[0]> = roots;
   for (let hop = 1; hop <= maxImportHops && frontier.length; hop += 1) {
     const found = new Set<string>();
-    for (const { path, blob } of frontier) {
-      for (const { target } of parsed.get(key(path, blob)) ?? []) {
+    for (const version of frontier) {
+      for (const { target } of parsed.get(key(version)) ?? []) {
         if (target !== null && !targets.has(target)) found.add(target);
       }
     }
@@ -724,10 +732,11 @@ export async function addImportedFiles(
     if (!touched) continue;
     const entries: Importing[] = [];
     for (const file of files.values()) {
-      entries.push(entry(file.path, file.classification, linkedNow(parsed.get(key(file.path, file.blob)))));
+      entries.push(entry(file, linkedNow(parsed.get(key(file)))));
     }
     for (const [path, blob] of outside) {
-      entries.push(entry(path, importedClassification(path), linkedNow(parsed.get(key(path, blob)))));
+      const classification = importedClassification(path);
+      entries.push(entry({ path, classification }, linkedNow(parsed.get(key({ path, blob })))));
     }
     const now = new Map<string, string>();
     for (const link of importLinks(entries)) {
@@ -790,13 +799,11 @@ export function treeImports(
   for (;;) {
     // Imports parsed since the last pass may name a symlink an earlier pass followed.
     addSymlinkTargets(parsed, followed);
-    const entries = [...files.values()].map((file) =>
-      entry(file.path, file.classification, parsed.get(key(file.path, file.blob))),
-    );
+    const entries = [...files.values()].map((file) => entry(file, parsed.get(key(file))));
     const links = importLinks(entries);
     const unread = links.flatMap((link) => {
       const file = link.status === "resolved" ? files.get(link.target!) : undefined;
-      return file && markdown(file.path) && !parsed.has(key(file.path, file.blob)) ? [file] : [];
+      return file && markdown(file.path) && !parsed.has(key(file)) ? [file] : [];
     });
     let added = false;
     let relinked = false;

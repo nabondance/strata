@@ -39,7 +39,7 @@ export function reportBody(report: Report, origin?: ReportOrigin): string {
       <div class="stats">
         <div class="stat"><span>Selected revision</span><strong id="date"></strong></div>
         <div class="stat"><span id="tokens-label">${adjective} tokens</span><strong id="tokens"></strong></div>
-        <div class="stat"><span>Tracked components</span><strong id="components"></strong></div>
+        <div class="stat"><span>Tracked components</span><strong id="components"></strong><small class="stat-note" id="components-linked"></small></div>
         <div class="stat"><span>Last change</span><strong id="delta"></strong><small class="stat-note" id="delta-when"></small></div>
       </div>
     </div>

@@ -146,6 +146,7 @@ export const reportStyles = `    ${displayFontFace}
     .map-row.folder .map-label { font-weight: 700; }
     .map-caret { flex: none; width: 10px; color: var(--muted); font-size: 10px; }
     .map-tag { flex: none; padding: 0 5px; border: 1px solid var(--line); color: var(--muted); font-size: 10px; letter-spacing: .05em; line-height: 16px; text-transform: uppercase; white-space: nowrap; }
+    .map-tag.path { letter-spacing: 0; text-transform: none; }
     .map-tag.warn { border-color: currentColor; color: var(--warn); }
     .map-bar { display: flex; height: 10px; min-width: 0; overflow: hidden; background: var(--grid); }
     .map-bar i { display: block; flex: none; min-width: 2px; height: 100%; }

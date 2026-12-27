@@ -13,6 +13,7 @@ import {
   distinctBlobs,
   measureBlobs,
   pluginCandidateFile,
+  realPath,
   summarize,
   TokenCounts,
   type TrackedFile,
@@ -20,6 +21,7 @@ import {
   trackedFile,
   versionKey,
 } from "./inventory.js";
+import { addLinkedFiles } from "./links.js";
 import { McpServerLists } from "./mcp-servers.js";
 import { createMeasurer } from "./measurement.js";
 import type { Change, Component, CountedProvider, FilledRevision, Report } from "./model.js";
@@ -29,6 +31,7 @@ import { countedProviders, countProviderBlobs, countsLocally, GeminiSettings, Te
 import { providerReads } from "./provider-view.js";
 import { RuleLoading } from "./rule-loading.js";
 import { SkillListings } from "./skill-listing.js";
+import { countedDeltas, storedOnce } from "./stored-once.js";
 import { inspectSubmodules } from "./submodules.js";
 import { LineAges, LineCounter, lineAgeMethod } from "./survival.js";
 
@@ -60,7 +63,7 @@ interface CommitDelta {
   renames: Map<string, string>;
   /** What this commit did to paths that may be plugin packages; `file` is null when one is gone. */
   candidates: Array<{ path: string; file: TrackedFile | null }>;
-  /** Recognized paths that became, stayed, or stopped being a symlink, for following Claude imports. */
+  /** Paths that became, stayed, or stopped being a symlink, for `addLinkedFiles` and Claude imports. */
   links?: SymlinkEvent[];
 }
 
@@ -89,7 +92,7 @@ async function readHistory(
   let blob = "";
   let expected = 0;
   let paths: string[] = [];
-  // Recognized paths that are symlinks after the commit read so far.
+  // Paths that are symlinks after the commit read so far.
   const links = new Set<string>();
   const linkEvent = (delta: CommitDelta, path: string, link: string | null) => {
     if (delta.links) delta.links.push({ path, link });
@@ -145,8 +148,8 @@ async function readHistory(
           ) {
             current.renames.set(source, path);
           }
-          // An import may name a recognized path that is a symlink; only links are kept.
-          if (mode === symlinkMode && classify(path)) {
+          // Any path, since a link can lead through another in a folder Strata does not recognize.
+          if (mode === symlinkMode) {
             links.add(path);
             linkEvent(current, path, blob);
           } else if (links.delete(path)) linkEvent(current, path, null);
@@ -187,18 +190,22 @@ async function readHistory(
 
 /**
  * Describe what a commit did to the inventory. `before` holds the earlier entry of every path the
- * commit touched; `inventory` is the state after it. Entries are indexes into `table`.
+ * commit touched; `inventory` is the state after it. Entries are indexes into `table`. `whole` holds
+ * every component before and after, to count a text that several paths lead to once.
  */
 function buildChanges(
   before: Map<string, number | undefined>,
   inventory: Map<string, number>,
   renames: Map<string, string>,
   table: Component[],
+  whole: [before: readonly Component[], after: readonly Component[]],
 ): Change[] {
   const tokens = (index: number | undefined) => (index === undefined ? null : table[index]!.estimatedTokens);
   const renamedFrom = new Set<string>();
   const renamedTo = new Set<string>();
   const changes: Change[] = [];
+  const at = (index: number | undefined) => (index === undefined ? undefined : table[index]);
+  const rows: Array<Parameters<typeof countedDeltas>[0][number]> = [];
 
   for (const [oldPath, newPath] of renames) {
     const oldIndex = before.get(oldPath);
@@ -211,9 +218,10 @@ function buildChanges(
       previousPath: oldPath,
       previousTokens: tokens(oldIndex),
       estimatedTokens: tokens(newIndex),
-      deltaTokens: (tokens(newIndex) ?? 0) - (tokens(oldIndex) ?? 0),
+      deltaTokens: 0,
       component: newIndex,
     });
+    rows.push({ before: at(oldIndex), after: at(newIndex) });
     renamedFrom.add(oldPath);
     renamedTo.add(newPath);
   }
@@ -226,10 +234,12 @@ function buildChanges(
       path,
       previousTokens: tokens(oldIndex),
       estimatedTokens: tokens(newIndex),
-      deltaTokens: (tokens(newIndex) ?? 0) - (tokens(oldIndex) ?? 0),
+      deltaTokens: 0,
       component: newIndex ?? null,
     });
+    rows.push({ before: at(oldIndex), after: at(newIndex) });
   }
+  for (const [index, delta] of countedDeltas(rows, ...whole).entries()) changes[index]!.deltaTokens = delta;
   return changes.sort(byPath);
 }
 
@@ -365,6 +375,8 @@ export async function analyzeRepository(repoPath: string, options: AnalysisOptio
     packagesLeftOut.size > 0 ||
     (partialClone && deltas.some((delta) => delta.written.some((file) => isPluginPackageFile(file))));
   if (packagesUnread) onNotice?.(packagesLeftOutNotice);
+  // Files Claude reaches through symlinks join the deltas first, since they can hold imports.
+  addLinkedFiles(root, deltas, ignored);
   for (const delta of deltas) pass.add(delta.written);
   // Files Claude imports join the deltas here, so every later step treats them as components.
   const imports = await addImportedFiles(
@@ -411,7 +423,9 @@ export async function analyzeRepository(repoPath: string, options: AnalysisOptio
   const tableIndex = new Map<string, number>();
   const intern = (file: TrackedFile): number => {
     const key = versionKey(file.path, file.blob);
-    let index = tableIndex.get(key);
+    // A symlink moved between two equal files changes no blob, but it is another version of the path.
+    const version = file.link ? `${key}\0${file.link.at}\0${file.link.target}` : key;
+    let index = tableIndex.get(version);
     if (index === undefined) {
       const providerTokenCounts: NonNullable<Component["providerTokenCounts"]> = {};
       if (provided) {
@@ -426,19 +440,20 @@ export async function analyzeRepository(repoPath: string, options: AnalysisOptio
             measured.get(file.blob)!,
             providerTokenCounts,
             listings.get(key),
-            imports.get(key),
+            imports.get(versionKey(realPath(file), file.blob)),
             rules.get(key),
             mcp.get(key),
             plugins.get(key),
           ),
         ) - 1;
-      tableIndex.set(key, index);
+      tableIndex.set(version, index);
     }
     return index;
   };
 
   const inventory = new Map<string, number>();
   const revisions: FilledRevision[] = [];
+  let components: Component[] = [];
   for (const delta of deltas) {
     const previous = revisions.at(-1);
     const { id, date, firstParent } = delta;
@@ -447,32 +462,42 @@ export async function analyzeRepository(repoPath: string, options: AnalysisOptio
     for (const { path } of delta.written) before.set(path, inventory.get(path));
     for (const path of delta.removed) inventory.delete(path);
     for (const file of delta.written) inventory.set(file.path, intern(file));
-    const changes = buildChanges(before, inventory, delta.renames, table);
+    const earlier = components;
+    if (before.size) components = [...inventory.values()].map((index) => table[index]!);
+    const changes = buildChanges(before, inventory, delta.renames, table, [earlier, components]);
     // A revision that changes no recognized file keeps the previous revision's totals.
     if (previous && !changes.length) {
       const { lineAge: _unchanged, ...totals } = previous;
       revisions.push({ ...totals, id, date, firstParent, changes });
       continue;
     }
-    const instructional = (index: number | undefined) =>
-      index !== undefined && table[index]!.estimatedTokens !== null ? [table[index]!.blob] : [];
-    const lineAge = ages.apply(
-      revisions.length,
-      [...before.values()].flatMap(instructional),
-      [...before.keys()].flatMap((path) => instructional(inventory.get(path))),
+    // A text several paths lead to has its lines once, so another path to it adds none.
+    const touched = new Set(
+      [...before].flatMap(([path, index]) =>
+        [index, inventory.get(path)].flatMap((entry) => (entry === undefined ? [] : realPath(table[entry]!))),
+      ),
     );
-    const components = [...inventory.values()].map((index) => table[index]!);
+    const instructional = (whole: readonly Component[]) =>
+      storedOnce(whole).flatMap((component) =>
+        component.estimatedTokens !== null && touched.has(realPath(component)) ? [component.blob] : [],
+      );
+    const lineAge = ages.apply(revisions.length, instructional(earlier), instructional(components));
     const settings = inventory.get(geminiSettingsPath);
     const names = settings === undefined ? null : (configured.get(table[settings]!.blob) ?? null);
     // Unchanged settings keep the previous revision's array, so views can compare by identity.
     const geminiContext =
       names && previous?.geminiContextFiles?.join() === names.join() ? previous.geminiContextFiles : names;
     const providerTokenTotals: NonNullable<FilledRevision["providerTokenTotals"]> = {};
+    const summed = new Set<string>();
     for (const component of components) {
       for (const [provider, count] of Object.entries(component.providerTokenCounts ?? {}) as Array<
         [CountedProvider, ProviderTextCount]
       >) {
         if (!providerReads(component, provider, geminiContext)) continue;
+        // A provider's count depends on the text alone, so any of a text's paths gives it.
+        const counted = `${provider}\0${realPath(component)}`;
+        if (summed.has(counted)) continue;
+        summed.add(counted);
         providerTokenTotals[provider] = (providerTokenTotals[provider] ?? 0) + count.tokens;
       }
     }

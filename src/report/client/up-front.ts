@@ -32,7 +32,7 @@ export const upFrontScript = `    // Up-front text follows the whole inventory u
       fileBody.replaceChildren();
       for (const component of files) {
         const row = document.createElement('tr');
-        row.append(text('td', component.path, 'path'), text('td', categoryLabel(component)), text('td', component.estimatedTokens === null ? 'source only' : fmt(component.estimatedTokens), 'num'));
+        row.append(pathCell(component.path, component.link?.target), text('td', categoryLabel(component)), text('td', component.estimatedTokens === null ? 'source only' : fmt(component.estimatedTokens), 'num'));
         fileBody.append(row);
       }
     }`;

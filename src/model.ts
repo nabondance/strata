@@ -18,7 +18,7 @@ export interface ClaudeImport {
   external?: true;
   /**
    * Set when `target` is a Git symlink in the analyzed history: the path of the file the link leads
-   * to, following up to four links. An import resolves to it at a revision where `target` has no file.
+   * to. An import resolves to it at a revision where `target` has no file.
    */
   symlinkTarget?: string;
 }
@@ -72,9 +72,16 @@ export interface PluginRef {
 /** The plugins one version of a file names, or `unresolved` when the file does not parse in its tool's format. */
 export type PluginRefs = { status: "listed"; plugins: PluginRef[] } | { status: "unresolved" };
 
-/** One version of one tracked file: a path together with the blob stored there. */
+/** One version of one tracked file: a path together with the blob stored there, or reached from there. */
 export interface Component {
   path: string;
+  /**
+   * Set when `path` is not a file in Git but a path Claude Code reaches through a symlink. `at` is the
+   * symlink itself: `path`, or a folder above it. `target` is the file that holds the text, whose
+   * blob, size, and tokens the component repeats, so a total counts one component per `target`; see
+   * `storedOnce`.
+   */
+  link?: { at: string; target: string };
   provider: Provider;
   /**
    * The providers documented as reading its path: on a shared component, and on another tool's file
@@ -120,10 +127,13 @@ export interface SkillGroup {
   root: string;
   provider: Provider;
   readers?: Provider[];
+  /** On a skill reached through a symlink: the manifest's `link`. */
+  link?: Component["link"];
   manifestPath: string | null;
   manifestEstimatedTokens: number;
   /** The manifest's listing; null without a manifest. Measured separately; never add it to the manifest's tokens. */
   listing: SkillListing | null;
+  /** Behind a linked folder, the resources of the skill it leads to, which are no components of this path. */
   resourceCount: number;
   resourceBytes: number;
 }
@@ -134,6 +144,10 @@ export interface Change {
   previousPath?: string;
   previousTokens: number | null;
   estimatedTokens: number | null;
+  /**
+   * What the change added to the revision's total. A text that several paths lead to counts at one of
+   * them, so another's change is 0 whatever its own `previousTokens` and `estimatedTokens`.
+   */
   deltaTokens: number;
   /** Index into `Report.components` of the file version now at `path`; null when the file was removed. */
   component: number | null;

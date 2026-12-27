@@ -58,12 +58,13 @@ export const mapScript = `    // The map draws the view's files; its import line
         const parts = [folder ? row.path + '/' : row.path];
         if (folder) {
           // A folder of source-only files has no stored text, so it gives no token figure.
-          const unmeasured = row.sourceOnly === row.files;
-          parts.push(plural(row.files, 'file') + (unmeasured ? ', all source-only' : row.sourceOnly ? ' (' + fmt(row.sourceOnly) + ' source-only)' : ''));
+          const unmeasured = row.files && row.sourceOnly === row.files;
+          parts.push(plural(row.files, 'file') + (row.linked ? ', ' + fmt(row.linked) + ' more by symlink' : '') + (unmeasured ? ', all source-only' : row.sourceOnly ? ' (' + fmt(row.sourceOnly) + ' source-only)' : ''));
           parts.push(unmeasured ? fmt(row.sourceBytes) + ' bytes' : fmt(row.tokens) + ' ' + rowTokens());
           parts.push(row.collapsed ? 'closed' : 'open');
           if (changedUnder[index]) parts.push(fmt(changedUnder[index]) + ' changed at this revision');
         } else {
+          if (component.link) parts.push('symlink to ' + component.link.target + (row.linked ? ', counted there' : ''));
           parts.push(component.provider + ' / ' + categoryLabel(component), (component.estimatedTokens === null ? 'source-only, ' + fmt(component.bytes) + ' bytes' : fmt(component.estimatedTokens) + ' ' + rowTokens()) + listingLabel(component));
           if (map.targets.has(row.path)) parts.push('imports ' + names(map.targets.get(row.path)));
           if (map.sources.has(row.path)) parts.push('imported by ' + names(map.sources.get(row.path)));
@@ -84,13 +85,14 @@ export const mapScript = `    // The map draws the view's files; its import line
         // Indenting the name, not the row, keeps every bar on the same scale and starting point.
         name.style.paddingLeft = 8 + row.depth * 18 + 'px';
         name.append(text('span', folder ? (row.collapsed ? '▸' : '▾') : '', 'map-caret'), text('span', row.label + (folder ? '/' : ''), 'map-label'));
-        if (folder && row.collapsed) name.append(text('span', plural(row.files, 'file'), 'map-tag'));
+        if (folder && row.collapsed) name.append(text('span', row.files ? plural(row.files, 'file') : plural(row.linked, 'symlinked file'), 'map-tag'));
+        if (component?.link) name.append(text('span', '→ ' + component.link.target, 'map-tag path'));
         const changed = change ? (change.kind === 'added' ? 'new' : change.kind === 'renamed' ? 'renamed' : 'edited') : changedUnder[index] ? fmt(changedUnder[index]) + ' changed' : '';
         if (changed) name.append(text('span', changed, 'map-tag'));
         if (row.unresolved) name.append(text('span', fmt(row.unresolved) + ' unresolved', 'map-tag warn'));
         const bar = text('span', '', 'map-bar');
         // A source-only file, or a folder of nothing else, has no stored text to draw.
-        if (row.sourceOnly === row.files) {
+        if (row.files && row.sourceOnly === row.files) {
           bar.classList.add('source-only');
           const mark = text('i', '');
           mark.style.borderColor = colors[row.categories[0].category];
@@ -105,7 +107,7 @@ export const mapScript = `    // The map draws the view's files; its import line
           }
         }
         // Rows with no stored text show their source size instead, as the legend's hollow mark says.
-        const size = row.sourceOnly < row.files ? text('span', fmt(row.tokens), 'map-size') : text('span', byteSize(row.sourceBytes), 'map-size bytes');
+        const size = !row.files ? text('span', '—', 'map-size') : row.sourceOnly < row.files ? text('span', fmt(row.tokens), 'map-size') : text('span', byteSize(row.sourceBytes), 'map-size bytes');
         node.append(name, bar, size);
         rowIndex.set(node, index);
         nodes.push(node);
@@ -137,7 +139,7 @@ export const mapScript = `    // The map draws the view's files; its import line
       // Without import lines the gutter would only narrow the names.
       root.classList.toggle('no-lines', !map.edges.length);
       mapDrawn = { map, components: revision.components, nodes, details, lines, rowIndex };
-      const counts = [plural(map.folders, 'folder'), plural(revision.components.length, 'file')];
+      const counts = [plural(map.folders, 'folder'), plural(revision.componentCount, 'file') + moreLinked(revision)];
       if (map.edges.length || links.length) counts.push(plural(map.edges.length, 'import line'));
       if (map.folded) counts.push(plural(map.folded, 'import') + ' between files of the same closed folder');
       if (map.unresolved) counts.push(fmt(map.unresolved) + ' unresolved, listed under Claude imports');

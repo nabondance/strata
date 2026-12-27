@@ -27,8 +27,13 @@ export function assertLineAgesMatchTrees(repo, report) {
   };
   const counts = expandRevisions(report).map((revision) => {
     const count = new Map();
+    // Symlinks give a file more paths, not more lines.
+    const seen = new Set();
     for (const component of revision.components) {
       if (component.estimatedTokens === null) continue;
+      const file = component.link?.target ?? component.path;
+      if (seen.has(file)) continue;
+      seen.add(file);
       for (const line of lines(component.blob)) count.set(line, (count.get(line) ?? 0) + 1);
     }
     return count;

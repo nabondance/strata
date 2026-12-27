@@ -8,6 +8,7 @@ import type { Report } from "../model.js";
 import { categoryColors, categoryInk, categoryShade, categoryShadeInk } from "../palette.js";
 import { providerName } from "../provider-counting.js";
 import { providerReads, viewRevision } from "../provider-view.js";
+import { countedDeltas, storedOnce } from "../stored-once.js";
 import {
   timelineBuckets,
   timelineDateTicks,
@@ -85,6 +86,8 @@ export function clientScript(report: Report, panels: readonly string[] = panelSc
     const categories = ${categoryNames};
     const fillRevisions = ${fillSource};
     const expandRevisions = ${expandSource};
+    const storedOnce = ${storedOnce.toString()};
+    const countedDeltas = ${countedDeltas.toString()};
     const compareRevisions = ${compareSource};
     const providerReads = ${readsSource};
     const viewRevision = ${viewSource};

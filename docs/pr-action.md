@@ -310,6 +310,7 @@ The JSON delta has its own schema version, 17, and includes the report's measure
 - **MCP servers.** When either commit has a file that can define MCP servers, a line gives the servers the tracked files define at both commits and names those added or removed. A defined server is not necessarily a loaded one, and its tool definitions are not measured.
 - **Agent plugins.** When either commit has a file that names a plugin, a line gives the references at both commits and names up to ten added, removed, or changed in each list. Enabled is not installed, and a plugin's content outside Git is not measured.
 - **Renames.** Components are matched by provider, category, and path, so a renamed file can appear as one removal plus one addition.
+- **Symlinks.** When a changed Claude skill or `CLAUDE.md` is reached through a symlink, a line names each link and how many files behind it changed. Each text counts once, so linking a folder changes no stored total, only what Claude Code reads.
 - **Imported files.** Files reached through Claude `@path` imports are included. Adding or dropping an import can therefore list a file as added or removed even though the file did not change; the table marks such files "(imported)".
 
 ### How the Action is tested

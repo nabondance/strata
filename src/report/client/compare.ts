@@ -157,7 +157,8 @@ export const compareScript = `    // The selects list the first revision, the la
       }
       for (const component of capped('compare-components', comparison.components, 25, renderComparison)) {
         const row = document.createElement('tr');
-        row.append(text('td', component.path, 'path'), text('td', component.provider), text('td', categoryLabel(component)), text('td', component.kind), text('td', component.beforeTokens === null && component.afterTokens === null ? 'source only' : signed(component.deltaTokens), 'num ' + tone(component.deltaTokens)), listingDeltaCell(component.listing));
+        const link = component.link?.after ?? component.link?.before;
+        row.append(pathCell(component.path, link?.target), text('td', component.provider), text('td', categoryLabel(component)), text('td', component.kind), text('td', component.beforeTokens === null && component.afterTokens === null ? 'source only' : link && !component.deltaTokens ? '0, counted there' : signed(component.deltaTokens), 'num ' + tone(component.deltaTokens)), listingDeltaCell(component.listing));
         body.append(row);
       }
     }

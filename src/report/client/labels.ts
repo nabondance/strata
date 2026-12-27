@@ -13,6 +13,16 @@ export const labelsScript = `    // Listings always use the report's own measure
     function categoryLabel(component) {
       return component.category + (component.legacy ? ' (legacy)' : '') + (component.imported ? ' (imported)' : '');
     }
+    // Paths whose text the view counts at another path stand beside its file count, never in it.
+    function moreLinked(revision) {
+      const more = revision.components.length - revision.componentCount;
+      return more ? ' + ' + fmt(more) + ' by symlink' : '';
+    }
+    function pathCell(path, target) {
+      const cell = text('td', path, 'path');
+      if (target) cell.append(text('span', ' symlink to ' + target, 'muted'));
+      return cell;
+    }
     // How a skill manifest is listed before use, as a clause after its stored-text tokens.
     function listingLabel(component) {
       const listing = component.skill?.listing;

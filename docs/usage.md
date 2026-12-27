@@ -46,7 +46,7 @@ strata analyze --ignore 'examples/**' --ignore 'templates/'
 strata diff --base main --head HEAD --ignore 'examples/**'
 ```
 
-A tracked file whose repository-relative path matches any pattern is treated as if it were not in the tree, at every revision (or at both commits for `diff`): it is not counted, a Claude `@path` import of it is reported missing, and a symlink there is not followed. Submodule file counts leave out matching paths too. Patterns follow `.gitignore`:
+A tracked file whose repository-relative path matches any pattern is treated as if it were not in the tree, at every revision (or at both commits for `diff`): it is not counted, a Claude `@path` import of it is reported missing, a symlink there is not followed, and a path that a symlink gives to a matching file is left out too. Submodule file counts leave out matching paths too. Patterns follow `.gitignore`:
 
 | Pattern       | Matches                                                                                                                                       |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -298,7 +298,7 @@ The `skill` command refuses to overwrite an existing file.
 
 ### Provider tabs
 
-The report opens on **All files**, which counts each tracked file once. Each provider tab shows that provider's own files plus the shared files and other tools' files it reads:
+The report opens on **All files**, which counts each tracked file once. A Claude skill or `CLAUDE.md` that is a [symlink to another file](analysis-scope.md#files-claude-code-reaches-through-a-symlink) is listed with "symlink to" and that file, and adds nothing to the total; the file counts give such paths apart, as in "14 + 14 by symlink". Each provider tab shows that provider's own files plus the shared files and other tools' files it reads:
 
 | Tab            | Also shows                                                                                                                                                                                                                                                                                                                                    |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

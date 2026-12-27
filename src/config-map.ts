@@ -1,7 +1,8 @@
 import type { ImportLink } from "./import-links.js";
 import type { Component } from "./model.js";
+import { storedOnce } from "./stored-once.js";
 
-type Mapped = Pick<Component, "path" | "category" | "estimatedTokens" | "bytes">;
+type Mapped = Pick<Component, "path" | "provider" | "category" | "estimatedTokens" | "bytes" | "link" | "skill">;
 
 /** One line of the configuration map: a folder or a file, in display order. */
 export interface MapRow {
@@ -19,9 +20,11 @@ export interface MapRow {
   siblings: number;
   /** The file's index in the given components; files only. */
   component?: number;
-  /** Files at or under this row, and how many of them are source-only. */
+  /** Files at or under this row, each stored text once, and how many of them are source-only. */
   files: number;
   sourceOnly: number;
+  /** Paths at or under this row that lead, by symlink, to a text the map counts at another row; not in `files`. */
+  linked: number;
   /** Source bytes of the source-only files at or under this row, the size the map shows when it has no tokens. */
   sourceBytes: number;
   /** Stored-text tokens of the file or of every file under the folder; null for a source-only file. */
@@ -87,7 +90,8 @@ export interface MapOptions {
  * `links to` edge from `importLinks`, not proof that a session loaded the file. Unresolved imports are
  * counted on the row of the importing file, never drawn, and a file importing itself gets no line. Folders come before files, each sorted by name,
  * and a folder holding only one folder shares its row, so `.claude/skills` takes one line when `.claude`
- * holds nothing else. The HTML report embeds this function's source, so it must stay self-contained.
+ * holds nothing else. A text that symlinks give several rows weighs on one of them. The HTML report
+ * embeds this function's source, so it may use only its arguments and `storedOnce`.
  */
 export function configMap(
   components: readonly Mapped[],
@@ -100,6 +104,7 @@ export function configMap(
     folders: Map<string, Folder>;
     files: number[];
     count: number;
+    linked: number;
     sourceOnly: number;
     sourceBytes: number;
     tokens: number;
@@ -111,17 +116,23 @@ export function configMap(
     folders: new Map(),
     files: [],
     count: 0,
+    linked: 0,
     sourceOnly: 0,
     sourceBytes: 0,
     tokens: 0,
     categories: new Map(),
   });
   const root = folder("", "");
+  const once = new Set(storedOnce(components));
   for (const [index, component] of components.entries()) {
     const parts = component.path.split("/");
     const tokens = component.estimatedTokens;
     let at = root;
     const add = (into: Folder) => {
+      if (!once.has(component)) {
+        into.linked += 1;
+        return;
+      }
       into.count += 1;
       if (tokens === null) {
         into.sourceOnly += 1;
@@ -220,7 +231,8 @@ export function configMap(
       const row = rows.length;
       if (typeof entry === "number") {
         const component = components[entry]!;
-        const tokens = component.estimatedTokens;
+        const counted = once.has(component);
+        const tokens = counted ? component.estimatedTokens : 0;
         rows.push({
           kind: "file",
           path: component.path,
@@ -230,7 +242,8 @@ export function configMap(
           position: place + 1,
           siblings: list.length,
           component: entry,
-          files: 1,
+          files: counted ? 1 : 0,
+          linked: counted ? 0 : 1,
           sourceOnly: tokens === null ? 1 : 0,
           sourceBytes: tokens === null ? component.bytes : 0,
           tokens,
@@ -251,6 +264,7 @@ export function configMap(
         position: place + 1,
         siblings: list.length,
         files: entry.at.count,
+        linked: entry.at.linked,
         sourceOnly: entry.at.sourceOnly,
         sourceBytes: entry.at.sourceBytes,
         tokens: entry.at.tokens,

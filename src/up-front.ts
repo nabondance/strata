@@ -2,6 +2,7 @@ import type { ContextFile, Provider } from "./adapters.js";
 import { importLinks } from "./import-links.js";
 import type { Component } from "./model.js";
 import { providerReads } from "./provider-view.js";
+import { storedOnce } from "./stored-once.js";
 
 /** The tools whose sessions start with stored text; `shared` and `unknown` are labels, not tools. */
 export type SessionProvider = Exclude<Provider, "shared" | "unknown">;
@@ -68,9 +69,10 @@ export interface UpFrontContext {
  * path-scoped rules, skill manifests, commands, agents, and memory, except the root files those
  * defaults skip, counted in `skipped`. Claude keeps a file its imports reach even when another tool
  * owns it, so its up-front files can include one the Claude view does not list. Only labels and
- * folder names a shareable report keeps decide this, so such a report gives the same answer. The
- * HTML report embeds this function's source, so it may use only its arguments, `providerReads`, and
- * `importLinks`.
+ * folder names a shareable report keeps decide this, so such a report gives the same answer. A text
+ * that symlinks give several paths counts once, up front when any of its paths is. The HTML report
+ * embeds this function's source, so it may use only its arguments, `providerReads`, `importLinks`, and
+ * `storedOnce`.
  */
 export function upFrontContext(
   components: readonly Component[],
@@ -124,7 +126,9 @@ export function upFrontContext(
     load([...direct, ...rules], scoped);
   }
   // An import loads its target whoever owns it, so Claude keeps another tool's file it imports.
-  const files = (provider === "claude" ? components : reads).filter((component) => kept.has(component.path));
+  const files = [
+    ...storedOnce((provider === "claude" ? components : reads).filter((component) => kept.has(component.path))),
+  ];
   const fileTokens = files.reduce((sum, component) => sum + (component.estimatedTokens ?? 0), 0);
   // Claude Code lists skills in 1% of the context window: 30,000 characters for a 1M-token model. Its
   // own skills take about 6,300 of them and keep their text; repository skills share the rest.
@@ -136,22 +140,26 @@ export function upFrontContext(
   let unresolved = 0;
   let skipped = 0;
   let skippedTokens = 0;
-  for (const component of reads) {
-    // Claude Code lists a skill in a nested `.claude/skills` only once it works in that folder.
-    const lists = provider !== "claude" || component.skill?.root.startsWith(".claude/skills/");
-    if (component.skill?.role === "manifest" && lists) {
-      listingFullTokens += component.skill.listing?.tokens ?? 0;
-      listingCharacters += component.skill.listing?.characters ?? 0;
-      if (component.skill.listing?.status === "unresolved") listingUnresolved += 1;
-    }
-    if (kept.has(component.path)) continue;
-    if (skip(component)) {
-      skipped += 1;
-      skippedTokens += component.estimatedTokens ?? 0;
-      continue;
-    }
+  // Claude Code lists a skill in a nested `.claude/skills` only once it works in that folder.
+  const lists = ({ skill }: Component) =>
+    skill?.role === "manifest" && (provider !== "claude" || skill.root.startsWith(".claude/skills/"));
+  for (const { skill } of storedOnce(reads.filter(lists))) {
+    listingFullTokens += skill?.listing?.tokens ?? 0;
+    listingCharacters += skill?.listing?.characters ?? 0;
+    if (skill?.listing?.status === "unresolved") listingUnresolved += 1;
+  }
+  const text = ({ path, link }: Component) => link?.target ?? path;
+  const counted = new Set(files.map(text));
+  for (const component of storedOnce(reads.filter((entry) => !counted.has(text(entry)) && !skip(entry)))) {
+    counted.add(text(component));
     onDemandTokens += component.estimatedTokens ?? 0;
     if (component.upFront === "unresolved" && counts(component)) unresolved += 1;
+  }
+  // Another path to the text of a skipped file, such as a nested `CLAUDE.md` that links to it, still reads it.
+  for (const component of reads) {
+    if (counted.has(text(component)) || !skip(component)) continue;
+    skipped += 1;
+    skippedTokens += component.estimatedTokens ?? 0;
   }
   // Over the budget it drops whole descriptions, starting with the skills used least, which a
   // repository does not say. So this takes the share of the text that fits, not a choice of skills.

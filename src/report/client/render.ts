@@ -29,7 +29,8 @@ export const renderScript = `    function render(index, dragging) {
       markSilhouette();
       $('date').textContent = revision.date.slice(0, 10);
       $('tokens').textContent = fmt(revision.estimatedTokens);
-      $('components').textContent = fmt(revision.components.length);
+      $('components').textContent = fmt(revision.componentCount);
+      $('components-linked').textContent = moreLinked(revision).trim();
       $('delta').textContent = (delta > 0 ? '+' : '') + fmt(delta);
       $('delta').className = delta > 0 ? 'positive' : delta < 0 ? 'negative' : '';
       $('delta-when').textContent = changed < 0 ? 'none yet' : changed === index ? 'at this revision' : 'on ' + viewRevisions[changed].date.slice(0, 10);

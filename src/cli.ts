@@ -568,8 +568,9 @@ async function analyze(args: string[]): Promise<void> {
     );
   }
   // The method ID stays in the JSON report; a person reads what it means.
+  const linked = components.length - (latest?.componentCount ?? 0);
   say(
-    `Latest: ${latest?.componentCount ?? 0} tracked components, ${latest?.estimatedTokens ?? 0} stored-text tokens (${report.measurement.accuracy === "estimate" ? "UTF-8 bytes / 4 per file, an estimate" : report.measurement.label}).`,
+    `Latest: ${latest?.componentCount ?? 0} tracked components${linked ? ` (and ${linked} more path${linked === 1 ? "" : "s"} by symlink)` : ""}, ${latest?.estimatedTokens ?? 0} stored-text tokens (${report.measurement.accuracy === "estimate" ? "UTF-8 bytes / 4 per file, an estimate" : report.measurement.label}).`,
   );
   // No revision ever had a recognized file, so say where Strata looks.
   if (!report.components.length && !report.pluginPackagesLeftOut) {
