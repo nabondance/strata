@@ -532,11 +532,12 @@ Claude Code, Codex, Copilot, Cursor, and Gemini CLI keep a skill's name and desc
 
 A manifest's `skill.listing` measures the listed part: the frontmatter `name` and `description` values joined by a newline, counted with the report's measurement. The text boundary follows [Claude Code's skill reference](https://code.claude.com/docs/en/skills), [Codex skills](https://learn.chatgpt.com/docs/build-skills), [Gemini CLI skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), [Cursor skills](https://cursor.com/docs/context/skills), and [Copilot skills](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/add-skills):
 
-- A Claude skill without `name` is listed by its directory name, and one without `description` by the first non-empty line of its body, taken as stored (a Markdown heading keeps its `#`), as the reference describes. `when_to_use` is appended to the description, and the two are cut together at 1,536 characters (Unicode code points). `disable-model-invocation: true` leaves the skill out of the listing: its `status` is `hidden` and `tokens` is 0.
+- A Claude skill is listed by its directory name, followed by its `name` in brackets when the two differ. A `name` with a space, or with punctuation other than `_`, `.`, `:`, and `-`, is not shown. A skill without `description` is listed by the first non-empty line of its body, without the `#` marks of a heading and cut to 100 characters ending in `...`, or by the word `Skill` when the body is empty. `when_to_use` is appended to the description, with a spaced hyphen between them, and the two are cut together to 1,536 characters (UTF-16 units), ending in `…` when cut. `disable-model-invocation` set to `true`, `yes`, `on`, or `1`, in any case, leaves the skill out of the listing: its `status` is `hidden` and `tokens` is 0. Where the reference is silent, these rules follow the requests Claude Code 2.1.358 sends.
 - Codex, Copilot, Cursor, and Gemini CLI skills, including shared `.agents/skills`, must set both `name` and `description`; Claude-only fields are ignored. Cursor also leaves out a skill with `disable-model-invocation: true` until it is invoked by name, so a `.cursor/skills` manifest that sets it is `hidden`.
 - A manifest keeps one listing, by the rules of the tool that owns its folder: Claude Code's for `.claude/skills`, and Codex and Gemini CLI's for `.agents/skills`, which ignore `disable-model-invocation`. Cursor's and Copilot's own listings of those skills are not measured separately and can differ; the HTML Cursor and Copilot views say so beside their skill tables.
 - Frontmatter counts only when the file's first line is `---` and a later `---` line closes it. Strata reads a subset of YAML: top-level keys whose values are plain scalars over one or more lines, single-line quoted scalars, or literal and folded block scalars.
-- The listing is `unresolved`, with `tokens: null`, when a field Strata needs is in another form (such as a flow sequence or a plain value containing `: `), or for a duplicate key, an unclosed block, a missing required field, or a manifest that is not valid UTF-8. Strata does not guess what an agent would do with frontmatter it cannot read. Claude Code, for instance, loads a skill whose YAML does not parse with no fields set.
+- The listing is `unresolved`, with `tokens: null`, when a field Strata needs is in another form (such as a flow sequence, or a plain value containing `: ` outside the Claude case below), or for a duplicate key, an unclosed block, a missing required field, or a manifest that is not valid UTF-8. Strata does not guess what an agent would do with frontmatter it cannot read. Claude Code, for instance, loads a skill with no fields set after most YAML errors.
+- YAML also rejects a plain value containing `: `, such as `description: Use when: the user asks`, but Claude Code keeps it as written when it is on one line. Strata counts it for a Claude skill only when it starts with a letter or digit and every field in the frontmatter is on one line and without a comment, because other lines can still make Claude Code drop every field. Otherwise the listing stays `unresolved`.
 
 ### Listing totals
 
@@ -546,7 +547,7 @@ A listing has `status` `listed`, `hidden`, or `unresolved`. It is measured separ
 - `skillListingUnresolved` counts the unresolved ones it leaves out.
 - Provider views recompute both from the files they show.
 
-A listing mostly repeats text already in the manifest's count, but not always. A Claude skill without `name` is listed by its directory name, which is not in the file, so a short manifest's listing can exceed its stored tokens. Because the default name comes from the directory, renaming a Claude skill directory can change its listing without changing the file.
+A listing mostly repeats text already in the manifest's count, but not always. A Claude skill is listed by its directory name, which need not be in the file, so a short manifest's listing can exceed its stored tokens. For the same reason, renaming a Claude skill directory can change its listing without changing the file.
 
 Totals always state how many unresolved manifests they leave out, so fixing a broken frontmatter is not mistaken for a new cost. Claude Code still lists such a skill, with fields Strata cannot know.
 
@@ -557,9 +558,10 @@ Totals always state how many unresolved manifests they leave out, so fixing a br
 - Codex shortening descriptions to fit `skills.max_context_tokens`;
 - Claude Code dropping descriptions of its least-used skills when the whole listing exceeds its budget (1% of the context window by default, changed with `skillListingBudgetFraction` or `SLASH_COMMAND_TOOL_CHAR_BUDGET`);
 - Claude Code's per-entry cap, changed with `skillListingMaxDescChars`;
-- `skillOverrides` set to `name-only`;
+- Claude Code writing `<` and `>` as `&lt;` and `&gt;`;
+- `skillOverrides`, and a denied `Skill` tool, in tracked settings;
 - skills disabled outside the repository or by `agents/openai.yaml`;
-- precedence between skills of the same name;
+- precedence between skills of the same name, and Claude Code leaving out a `name` that another skill or command already has;
 - user or plugin skills.
 
 `--precise` does not send listing text anywhere. Listings use the report's measurement, the byte estimate by default. In an HTML view that shows a provider's own counts, manifest tokens change but listings do not, so the view names the listings' measurement and says the two are not comparable. No listing text is stored in the report.

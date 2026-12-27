@@ -16,25 +16,40 @@ test("reads the listed name and description from the frontmatter subset", () => 
   const claude = (text, directory = "skill") => listingText(text, "claude", directory);
   const codex = (text) => listingText(text, "shared", "skill");
 
-  assert.equal(claude("---\nname: review\ndescription: Review a diff\n---\nBody.\n"), "review\nReview a diff");
-  // Claude Code defaults the name to the directory and the description to the first body line.
-  assert.equal(claude("\n# Review\n\nReview carefully.\n", "code-review"), "code-review\n# Review");
+  assert.equal(
+    claude("---\nname: review\ndescription: Review a diff\n---\nBody.\n", "review"),
+    "review\nReview a diff",
+  );
+  // Claude Code defaults the description to the first body line, without its heading marks.
+  assert.equal(claude("\n# Review\n\nReview carefully.\n", "code-review"), "code-review\nReview");
+  assert.equal(claude("#NoSpace\n"), "skill\n#NoSpace");
+  assert.equal(claude('---\ndescription: "# Kept"\n---\n'), "skill\n# Kept");
+  assert.equal(claude(`## ${"a".repeat(100)}\n`), `skill\n${"a".repeat(100)}`);
+  assert.equal(claude(`---\nwhen_to_use: Often\n---\n${"a".repeat(101)}\n`), `skill\n${"a".repeat(97)}... - Often`);
   assert.equal(claude("---\ndescription: Only a description\n---\n", "lint"), "lint\nOnly a description");
-  assert.equal(claude("---\nname: empty\n---\n\n"), "empty");
+  assert.equal(claude("---\nallowed-tools: Read\n---\n\n", "empty"), "empty\nSkill");
+  // It lists the directory name first, and a different declared name only when it has no other punctuation.
+  assert.equal(claude("---\nname: lint:ci\ndescription: Lint\n---\n", "lint"), "lint (lint:ci)\nLint");
+  assert.equal(claude("---\nname: Lint the code\ndescription: Lint\n---\n", "lint"), "lint\nLint");
   assert.equal(
     claude("---\ndescription: Deploy\nwhen_to_use: When asked to ship\n---\n"),
-    "skill\nDeploy\nWhen asked to ship",
+    "skill\nDeploy - When asked to ship",
   );
-  assert.equal(claude(`---\ndescription: ${"a".repeat(1600)}\n---\n`), `skill\n${"a".repeat(1536)}`);
-  assert.equal(claude("---\ndescription: Deploy\ndisable-model-invocation: true\n---\n"), "");
-  assert.equal(claude("---\ndescription: Deploy\ndisable-model-invocation: false\n---\n"), "skill\nDeploy");
+  assert.equal(claude(`---\ndescription: ${"a".repeat(1600)}\n---\n`), `skill\n${"a".repeat(1535)}…`);
+  assert.equal(claude(`---\ndescription: a${"😀".repeat(1000)}\n---\n`), `skill\na${"😀".repeat(767)}…`);
+  for (const value of ["true", "yes", "On", '"1"']) {
+    assert.equal(claude(`---\ndescription: Deploy\ndisable-model-invocation: ${value}\n---\n`), "");
+  }
+  for (const value of ["false", "no", "y"]) {
+    assert.equal(claude(`---\ndescription: Deploy\ndisable-model-invocation: ${value}\n---\n`), "skill\nDeploy");
+  }
 
   // Plain, quoted, and block scalars, with comments and other fields around them.
   assert.equal(
     claude(
       "---\r\nname: 'it''s'   # quoted\r\nallowed-tools: [Read, Grep]\r\nmetadata:\r\n  owner: docs\r\ndescription: >-\r\n  Folded text\r\n  over lines.\r\n\r\n  Second paragraph.\r\n---\r\n",
     ),
-    "it's\nFolded text over lines.\nSecond paragraph.",
+    "skill\nFolded text over lines.\nSecond paragraph.",
   );
   assert.equal(claude('---\ndescription: "Tab\\tand \\u00e9"\n---\n'), "skill\nTab\tand é");
   assert.equal(claude("---\ndescription: |\n  Line one\n  Line two\n---\n"), "skill\nLine one\nLine two");
@@ -42,7 +57,6 @@ test("reads the listed name and description from the frontmatter subset", () => 
   assert.equal(claude("---\nhooks:\n- matcher: Bash\ndescription: After a list\n---\n"), "skill\nAfter a list");
 
   // Values Strata does not read are unresolved rather than guessed.
-  assert.equal(claude("---\ndescription: Triggers: lint, test\n---\n"), null);
   assert.equal(claude("---\ndescription: [a, b]\n---\n"), null);
   assert.equal(claude('---\ndescription: "spans\n  two lines"\n---\n'), null);
   assert.equal(claude("---\nname: a\nname: b\n---\n"), null);
@@ -52,12 +66,31 @@ test("reads the listed name and description from the frontmatter subset", () => 
   assert.equal(claude('---\ndescription: "\\UFFFFFFFF"\n---\n'), null);
   assert.equal(claude('---\ndescription: "\\U0001F600"\n---\n'), "skill\n😀");
   assert.equal(claude("---\ndescription: first\n  # note\n  second\n---\n"), null);
-  assert.equal(claude("---\ndescription: first\n  # trailing note\nname: n\n---\n"), "n\nfirst");
+  assert.equal(claude("---\ndescription: first\n  # trailing note\nname: n\n---\n"), "skill (n)\nfirst");
+
+  // Claude Code keeps a one-line value holding `: ` as written, unless another line breaks the YAML too.
+  const triggers = "description: Triggers: lint, test";
+  assert.equal(claude(`---\n${triggers}\nallowed-tools: [Read, Grep]\n---\n`), "skill\nTriggers: lint, test");
+  assert.equal(
+    claude(`---\n${triggers}\nwhen_to_use: After: a fix\n---\n`),
+    "skill\nTriggers: lint, test - After: a fix",
+  );
+  assert.equal(claude(`---\n${triggers}\ndisable-model-invocation: true\n---\n`), "");
+  assert.equal(claude(`---\n${triggers}\n  and more\n---\n`), null);
+  assert.equal(claude(`---\n${triggers}\nlicense: "MIT" x\n---\n`), null);
+  assert.equal(claude(`---\n${triggers}\nlicense: |\n  MIT\n---\n`), null);
+  assert.equal(claude(`---\n${triggers} # note\n---\n`), null);
+  assert.equal(claude("---\ndescription : Triggers: lint, test\n---\n"), null);
 
   // Codex and Gemini CLI require both fields and ignore Claude-only ones.
   assert.equal(codex("---\nname: release\ndescription: Ship it\nwhen_to_use: Always\n---\n"), "release\nShip it");
   assert.equal(codex("---\nname: release\n---\nShip it.\n"), null);
   assert.equal(codex("Ship it.\n"), null);
+  assert.equal(codex("---\nname: r\ndescription: Triggers: lint\n---\n"), null);
+  assert.equal(
+    listingText("---\nname: r\ndescription: d\ndisable-model-invocation: yes\n---\n", "cursor", "skill"),
+    "r\nd",
+  );
   assert.equal(codex("---\nname: r\ndescription: d\ndisable-model-invocation: true\n---\n"), "r\nd");
 });
 
@@ -83,7 +116,7 @@ test("measures each manifest's listing separately from its stored tokens", async
     const listing = (path) => report.components.find((component) => component.path === path)?.skill?.listing;
     const reviewListing = { status: "listed", tokens: estimate("review\nReview this project carefully.") };
     assert.deepEqual(listing(".claude/skills/review/SKILL.md"), reviewListing);
-    // The listed name defaults to the directory, so a rename changes the listing but not the file.
+    // The skill is listed by its directory name, so a rename changes the listing but not the file.
     assert.deepEqual(listing(".claude/skills/code-review/SKILL.md"), {
       status: "listed",
       tokens: estimate("code-review\nReview this project carefully."),
