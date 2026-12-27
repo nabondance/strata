@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.10.0](https://github.com/nabondance/strata/compare/v0.9.0...v0.10.0) (2026-12-27)
+
+
+### Features
+
+* check session-start limits against each agent's own token count ([#98](https://github.com/nabondance/strata/issues/98)) ([8110441](https://github.com/nabondance/strata/commit/8110441c30043c7354c1efdffd398c60984ff687))
+* show agent plugins by state through history for every tool ([#90](https://github.com/nabondance/strata/issues/90)) ([bee2e98](https://github.com/nabondance/strata/commit/bee2e983ca32726d8fa93b615177ec0a77399ad8))
+
+
+### Bug Fixes
+
+* count at session start what Claude Code loads there ([#102](https://github.com/nabondance/strata/issues/102)) ([d7cc011](https://github.com/nabondance/strata/commit/d7cc011474d8fd48930f6b7519d1a65a2eb9f858))
+* measure a Claude skill's listing as Claude Code sends it ([#104](https://github.com/nabondance/strata/issues/104)) ([8a5e699](https://github.com/nabondance/strata/commit/8a5e6997588879cdff89fc3e32c07429a5fa0152))
+* read Claude imports in the text Claude Code reads ([#103](https://github.com/nabondance/strata/issues/103)) ([3e15884](https://github.com/nabondance/strata/commit/3e158841b7b30bf818b207c03a7b7e797dfe0a5c))
+
 ## [0.9.0](https://github.com/nabondance/strata/compare/v0.8.1...v0.9.0) (2026-11-21)
 
 
