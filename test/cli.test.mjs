@@ -60,7 +60,14 @@ test("without --precise, only Codex reads get provider counts, taken offline", (
     const delta = JSON.parse(strata(["diff", repo, "--base", base, "--head", head, "--format", "json"]).stdout);
     const exact = getEncoding("o200k_base").encode(text).length;
     assert.deepEqual(delta.providerTotals, [
-      { provider: "codex", beforeTokens: 0, afterTokens: exact, deltaTokens: exact },
+      {
+        provider: "codex",
+        beforeTokens: 0,
+        afterTokens: exact,
+        deltaTokens: exact,
+        beforeUpFrontTokens: 0,
+        afterUpFrontTokens: exact,
+      },
     ]);
     const claudeOnly = JSON.parse(strata(["diff", repo, "--base", base, "--head", base, "--format", "json"]).stdout);
     assert.equal(claudeOnly.providerMeasurements, undefined);
@@ -229,6 +236,7 @@ test("command line follows common conventions", () => {
       "--limit-increase",
       "--limit-up-front-tokens",
       "--limit-up-front-increase",
+      "--limit-measurement",
       "--on-limit",
       "--limit-annotations",
     ])
@@ -444,6 +452,158 @@ test("command line follows common conventions", () => {
   }
 });
 
+test("--limit-measurement provider checks session-start limits against each agent's own count", () => {
+  const { repo, put, commit } = fixture();
+  const outside = mkdtempSync(join(tmpdir(), "strata-limit-measurement-"));
+  try {
+    put("CLAUDE.md", "Root instructions.\n");
+    const base = commit("Add Claude");
+    put("AGENTS.md", "Shared instructions for every agent.\n");
+    const head = commit("Add AGENTS.md");
+    const diff = (...args) => strata(["diff", repo, "--base", base, "--head", head, ...args]);
+    const codex = getEncoding("o200k_base").encode("Shared instructions for every agent.\n").length;
+    const estimate = Math.ceil(Buffer.byteLength("Shared instructions for every agent.\n") / 4);
+    assert.ok(codex < estimate);
+
+    // Codex is counted locally; Claude has no count of its own without --precise.
+    const own = diff("--format", "json", "--limit-up-front-tokens", String(codex), "--limit-measurement", "provider");
+    assert.equal(own.status, 0, own.stderr);
+    const delta = JSON.parse(own.stdout);
+    assert.deepEqual(
+      delta.limits.map(({ agent, after, result, measurement, uncounted }) => [
+        agent,
+        after,
+        result,
+        measurement,
+        uncounted,
+      ]),
+      [
+        ["claude", null, "no-count", "provider", "not-counted"],
+        ["codex", codex, "within", "provider", undefined],
+      ],
+    );
+    assert.match(
+      own.stderr,
+      /^Limit not applied: --limit-up-front-tokens \d+ not applied to Claude Code: --limit-measurement provider needs Claude Code's own count, and it was not counted with its own tokens in this run; add --precise with a credential\.$/m,
+    );
+    // The same limit on the estimate is passed.
+    assert.equal(diff("--limit-up-front-tokens", `codex=${codex}`).status, 3);
+    const markdown = diff("--limit-up-front-tokens", `codex=${codex - 1}`, "--limit-measurement", "provider");
+    assert.equal(markdown.status, 3);
+    assert.match(markdown.stdout, /Session-start limits marked own count use the agent's own count/);
+    assert.match(markdown.stdout, /\| Codex at session start \(own count\) \| \d+ → \d+ \| \d+ \| \*\*Over\*\* \|/);
+    // An increase limit uses the own count at both commits.
+    const increase = diff(
+      "--format",
+      "json",
+      "--limit-up-front-increase",
+      "codex=1",
+      "--limit-measurement",
+      "provider",
+    );
+    assert.equal(increase.status, 3, increase.stderr);
+    assert.deepEqual(
+      JSON.parse(increase.stdout).limits.map(({ agent, before, after, result }) => [agent, before, after, result]),
+      [["codex", 0, codex, "over"]],
+    );
+    // Copilot keeps nothing here, so its limit is checked as zero, not as a count of its own.
+    const copilot = JSON.parse(
+      diff("--format", "json", "--limit-up-front-tokens", "copilot=5", "--limit-measurement", "provider").stdout,
+    );
+    assert.deepEqual(copilot.limits, [
+      { name: "limit-up-front-tokens", agent: "copilot", limit: 5, before: 0, after: 0, result: "within" },
+    ]);
+    // So is Gemini, which has no count here without --precise.
+    const gemini = JSON.parse(
+      diff("--format", "json", "--limit-up-front-tokens", "gemini=5", "--limit-measurement", "provider").stdout,
+    );
+    assert.deepEqual(gemini.limits, [
+      { name: "limit-up-front-tokens", agent: "gemini", limit: 5, before: 0, after: 0, result: "within" },
+    ]);
+    // An agent that keeps text only at the base keeps nothing at the head: zero, whatever its count.
+    const removed = JSON.parse(
+      strata([
+        "diff",
+        repo,
+        "--base",
+        head,
+        "--head",
+        base,
+        "--format",
+        "json",
+        "--limit-up-front-tokens",
+        "codex=0",
+        "--limit-up-front-increase",
+        "codex=0",
+        "--limit-measurement",
+        "provider",
+      ]).stdout,
+    );
+    assert.deepEqual(
+      removed.limits.map(({ name, before, after, result, measurement }) => [name, before, after, result, measurement]),
+      [
+        ["limit-up-front-tokens", codex, 0, "within", "provider"],
+        ["limit-up-front-increase", codex, 0, "within", "provider"],
+      ],
+    );
+    assert.match(markdown.stdout, new RegExp(`\\| Codex \\| [^\\n]* \\| 0 → ${codex} \\(\\+${codex}\\) \\|`));
+
+    // analyze checks the latest revision's own counts in the same way.
+    const report = join(outside, "report.json");
+    const analyzed = strata([
+      "analyze",
+      repo,
+      "-q",
+      "-f",
+      "json",
+      "-o",
+      report,
+      "--limit-up-front-tokens",
+      `codex=${codex - 1}`,
+      "--limit-measurement",
+      "provider",
+    ]);
+    assert.equal(analyzed.status, 3, analyzed.stderr);
+    assert.match(
+      analyzed.stderr,
+      new RegExp(`^Over limit: Codex at session start, in its own count, is ${codex} tokens`, "m"),
+    );
+    // Claude, not counted without --precise, is reported as not applied, and the run passes.
+    const claude = strata([
+      "analyze",
+      repo,
+      "-q",
+      "-f",
+      "json",
+      "-o",
+      report,
+      "--limit-up-front-tokens",
+      "claude=1",
+      "--limit-measurement",
+      "provider",
+    ]);
+    assert.equal(claude.status, 0, claude.stderr);
+    assert.match(claude.stderr, /^Limit not applied: --limit-up-front-tokens 1 not applied to Claude Code: /m);
+
+    for (const [args, message] of [
+      [["--limit-measurement", "provider"], /requires a session-start limit/],
+      [["--limit-tokens", "1", "--limit-measurement", "provider"], /requires a session-start limit/],
+      [["--limit-up-front-tokens", "1", "--limit-measurement", "exact"], /estimate or provider/],
+      [
+        ["--limit-up-front-tokens", "1", "--limit-measurement", "provider", "--precise", "--dry-run", "--no-cache"],
+        /cannot check --limit-measurement provider/,
+      ],
+    ]) {
+      const result = diff(...args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, message);
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test("limits report a passed number and exit with 3, only when set", () => {
   const { repo, put, commit } = fixture();
   const outside = mkdtempSync(join(tmpdir(), "strata-limits-"));
@@ -462,7 +622,7 @@ test("limits report a passed number and exit with 3, only when set", () => {
     const none = diff("--format", "json");
     assert.equal(none.status, 0);
     assert.equal(JSON.parse(none.stdout).limits, undefined);
-    assert.equal(JSON.parse(none.stdout).schemaVersion, 14);
+    assert.equal(JSON.parse(none.stdout).schemaVersion, 15);
 
     const over = diff(
       "--format",
@@ -692,7 +852,7 @@ test("the Action writes the summary, then annotates and fails or warns on a pass
     assert.match(plain.summary, /^## Strata configuration delta/);
     assert.doesNotMatch(plain.stdout + plain.stderr, /::/);
     const delta = JSON.parse(readFileSync(plain.outputs["json-file"], "utf8"));
-    assert.equal(delta.schemaVersion, 14);
+    assert.equal(delta.schemaVersion, 15);
     assert.deepEqual(
       { ...plain.outputs, "json-file": undefined },
       {
@@ -734,6 +894,45 @@ test("the Action writes the summary, then annotates and fails or warns on a pass
       /^::warning title=Strata context limit not applied::--limit-up-front-tokens 5 applied to no agent/m,
     );
     assert.equal(unused.outputs["limit-result"], "within");
+
+    // Measured with the agent's own count, a limit for an agent without one warns and checks nothing.
+    const uncounted = run({ STRATA_LIMIT_UP_FRONT_TOKENS: "claude=1", STRATA_LIMIT_MEASUREMENT: "provider" });
+    assert.equal(uncounted.status, 0, uncounted.stderr);
+    assert.match(
+      uncounted.stderr,
+      /^::warning title=Strata context limit not applied::--limit-up-front-tokens 1 not applied to Claude Code/m,
+    );
+    assert.equal(uncounted.outputs["limit-result"], "none");
+    // Without an account or key, the log line and the warning on the pull request both name what is missing.
+    const bin = mkdtempSync(join(temp, "bin-"));
+    for (const name of ["ant", "gcloud"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const signedOut = { ANTHROPIC_API_KEY: "", GOOGLE_CLOUD_PROJECT: "", PATH: `${bin}:${process.env.PATH}` };
+    const keyless = run({
+      ...signedOut,
+      STRATA_PRECISE: "true",
+      STRATA_LIMIT_UP_FRONT_TOKENS: "claude=1",
+      STRATA_LIMIT_MEASUREMENT: "provider",
+    });
+    assert.equal(keyless.status, 0, keyless.stderr);
+    assert.equal(keyless.outputs["limit-result"], "none");
+    assert.match(keyless.stderr, /^Limit not applied: .*; ANTHROPIC_API_KEY is not set\.$/m);
+    assert.match(
+      keyless.stderr,
+      /^::warning title=Strata context limit not applied::.*; ANTHROPIC_API_KEY is not set\.$/m,
+    );
+    // `strata analyze` says the same.
+    const analyzed = spawnSync(
+      process.execPath,
+      [
+        ...["dist/cli.js", "analyze", repo, "--precise", "--no-cache", "--quiet", "--format", "json"],
+        ...["--limit-up-front-tokens", "claude=1", "--limit-measurement", "provider"],
+        ...["--output", join(temp, "report.json")],
+      ],
+      { encoding: "utf8", env: { ...process.env, ...signedOut } },
+    );
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.match(analyzed.stderr, /^Limit not applied: .*; ANTHROPIC_API_KEY is not set\.$/m);
+    assert.equal(run({ STRATA_LIMIT_TOKENS: "100000", STRATA_LIMIT_MEASUREMENT: "provider" }).status, 2);
 
     // A real failure fails the step and writes no summary or outputs.
     const invalid = run({ STRATA_LIMIT_TOKENS: "lots" });
@@ -1063,6 +1262,7 @@ function actionRunner(temp, defaults) {
         STRATA_LIMIT_INCREASE: "",
         STRATA_LIMIT_UP_FRONT_TOKENS: "",
         STRATA_LIMIT_UP_FRONT_INCREASE: "",
+        STRATA_LIMIT_MEASUREMENT: "estimate",
         STRATA_ON_LIMIT: "fail",
         ...defaults,
         ...inputs,
