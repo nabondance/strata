@@ -86,7 +86,7 @@ export const mapScript = `    // The map draws the view's files; its import line
         name.style.paddingLeft = 8 + row.depth * 18 + 'px';
         name.append(text('span', folder ? (row.collapsed ? '▸' : '▾') : '', 'map-caret'), text('span', row.label + (folder ? '/' : ''), 'map-label'));
         if (folder && row.collapsed) name.append(text('span', row.files ? plural(row.files, 'file') : plural(row.linked, 'symlinked file'), 'map-tag'));
-        if (component?.link) name.append(text('span', '→ ' + component.link.target, 'map-tag'));
+        if (component?.link) name.append(text('span', '→ ' + component.link.target, 'map-tag path'));
         const changed = change ? (change.kind === 'added' ? 'new' : change.kind === 'renamed' ? 'renamed' : 'edited') : changedUnder[index] ? fmt(changedUnder[index]) + ' changed' : '';
         if (changed) name.append(text('span', changed, 'map-tag'));
         if (row.unresolved) name.append(text('span', fmt(row.unresolved) + ' unresolved', 'map-tag warn'));
