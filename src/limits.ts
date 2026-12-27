@@ -1,5 +1,7 @@
 import { signed } from "./format.js";
-import { type SessionProvider, sessionProviderNames, sessionProviders } from "./up-front.js";
+import type { Component } from "./model.js";
+import type { ProviderMeasurementMetadata } from "./provider-count.js";
+import { type SessionProvider, sessionProviderNames, sessionProviders, type UpFrontContext } from "./up-front.js";
 
 /**
  * Opt-in token limits for `strata diff` and `strata analyze`. A limit compares a stored-text figure
@@ -13,6 +15,21 @@ export const limitNames = [
   "limit-up-front-increase",
 ] as const;
 export type LimitName = (typeof limitNames)[number];
+
+/**
+ * What session-start limits are checked against: the byte estimate, the default, or each agent's own
+ * count of the files it keeps (Codex's local count, Claude's and Gemini's with `--precise`).
+ */
+export const limitMeasurements = ["estimate", "provider"] as const;
+export type LimitMeasurement = (typeof limitMeasurements)[number];
+
+/**
+ * Why an agent's session-start figure has no count of its own, so a limit measured with it is not
+ * applied: `none` exists for the agent (Copilot, Cursor), it was `not-counted` in this run (Claude or
+ * Gemini without `--precise`), its count fell back to the `estimate`, or it is `partial`, because a
+ * file it keeps has no count of its own.
+ */
+export type UncountedReason = "none" | "not-counted" | "estimate" | "partial";
 
 export interface Limit {
   name: LimitName;
@@ -38,11 +55,18 @@ export interface LimitCheck {
   /**
    * A session-start limit without an agent that applied to no agent: `no-agent` when no agent keeps
    * text at session start, `replaced` when each that does has its own limit of the same kind.
+   * `no-count` when the limit is measured with the agent's own count and it has none; see `uncounted`.
    */
-  result: "within" | "over" | "no-agent" | "replaced";
+  result: "within" | "over" | "no-agent" | "replaced" | "no-count";
+  /** `provider` on a session-start limit checked against the agent's own count, under `--limit-measurement provider`. */
+  measurement?: "provider";
+  /** With `no-count`: why the agent has no count of its own. */
+  uncounted?: UncountedReason;
 }
 
-const notApplied = (result: LimitCheck["result"]) => result === "no-agent" || result === "replaced";
+const notApplied = (result: LimitCheck["result"]) =>
+  result === "no-agent" || result === "replaced" || result === "no-count";
+const unassigned = (result: LimitCheck["result"]) => result === "no-agent" || result === "replaced";
 
 /**
  * Whether an agent keeps text at session start: up-front tokens or files. The one rule for which
@@ -58,11 +82,50 @@ export interface LimitFigure {
   after: number;
 }
 
-/** The figures limits are checked against, all in the run's measurement. */
+/** The figures limits are checked against. */
 export interface LimitFigures {
+  /** In the run's measurement, the byte estimate. */
   total: LimitFigure;
-  /** Session-start tokens of each agent that keeps text at session start at either side. */
+  /**
+   * Session-start tokens of each agent that keeps text at session start at either side: in the
+   * byte estimate, or, with `measurement: "provider"`, in the agent's own count.
+   */
   upFront: Map<SessionProvider, LimitFigure>;
+  /** With `measurement: "provider"`: each agent that keeps text at session start but has no count of its own at the head, and why. */
+  uncounted?: Map<SessionProvider, UncountedReason>;
+  /** The same at the base, which only increase limits need; such an agent's figure has a `null` before. */
+  uncountedBase?: Map<SessionProvider, UncountedReason>;
+  /** With `measurement: "provider"`: the agents whose figure comes from their own count, at a side where they keep text. */
+  ownCounted?: Set<SessionProvider>;
+  measurement?: LimitMeasurement;
+}
+
+const countedAgents = ["claude", "codex", "gemini"] as const satisfies readonly SessionProvider[];
+
+/**
+ * An agent's own count of what it keeps at session start: its count of each file it keeps, plus
+ * skill listings, which no provider counts and stay in the byte estimate. A file measured in source
+ * bytes only adds nothing, as in the estimate, and neither does an empty file. `measured` is how the
+ * agent was counted in the run, if at all; `countOf` gives a file's own count, if it has one.
+ */
+export function ownUpFrontTokens(
+  context: UpFrontContext,
+  measured: { accuracy: string } | undefined,
+  countOf: (component: Component) => number | undefined,
+): number | UncountedReason {
+  if (!(countedAgents as readonly string[]).includes(context.provider)) return "none";
+  // Not counted in this run, even when it keeps only skill listings: --precise would count it.
+  if (!measured) return "not-counted";
+  if (measured.accuracy === "estimate") return "estimate";
+  let tokens = context.listingTokens;
+  for (const component of context.files) {
+    // Source-only or empty: no text to count.
+    if (!component.estimatedTokens) continue;
+    const count = countOf(component);
+    if (count === undefined) return "partial";
+    tokens += count;
+  }
+  return tokens;
 }
 
 const takesAgent = (name: LimitName) => name === "limit-up-front-tokens" || name === "limit-up-front-increase";
@@ -98,12 +161,20 @@ export function parseLimits(values: Partial<Record<LimitName, readonly string[] 
   return limits;
 }
 
-function check(limit: Limit, agent: SessionProvider | null, figure: LimitFigure): LimitCheck {
+function check(limit: Limit, agent: SessionProvider | null, figure: LimitFigure, own: boolean): LimitCheck {
   const { before, after } = figure;
   // Increase limits always have a base: `strata analyze`, which has none, does not accept them.
   const measured = isIncrease(limit.name) ? after - (before ?? 0) : after;
   const result = measured > limit.value ? "over" : "within";
-  return { name: limit.name, agent, limit: limit.value, before, after, result };
+  return {
+    name: limit.name,
+    agent,
+    limit: limit.value,
+    before,
+    after,
+    result,
+    ...(own ? { measurement: "provider" } : {}),
+  };
 }
 
 /**
@@ -117,21 +188,38 @@ export function checkLimits(limits: readonly Limit[], figures: LimitFigures): Li
   for (const name of limitNames) {
     const named = limits.filter((limit) => limit.name === name);
     if (!takesAgent(name)) {
-      for (const limit of named) checks.push(check(limit, null, figures.total));
+      for (const limit of named) checks.push(check(limit, null, figures.total, false));
       continue;
     }
+    const own = figures.measurement === "provider";
+    const keeps = (agent: SessionProvider) => figures.upFront.has(agent) || !!figures.uncounted?.has(agent);
     const general = named.find((limit) => limit.agent === null);
     let applied = false;
     for (const agent of sessionProviders) {
-      const limit =
-        named.find((candidate) => candidate.agent === agent) ?? (figures.upFront.has(agent) ? general : undefined);
+      const limit = named.find((candidate) => candidate.agent === agent) ?? (keeps(agent) ? general : undefined);
       if (!limit) continue;
       if (limit === general) applied = true;
+      const uncounted =
+        figures.uncounted?.get(agent) ?? (isIncrease(name) ? figures.uncountedBase?.get(agent) : undefined);
+      if (uncounted) {
+        checks.push({
+          name,
+          agent,
+          limit: limit.value,
+          before: null,
+          after: null,
+          result: "no-count",
+          measurement: "provider",
+          uncounted,
+        });
+        continue;
+      }
       const figure = figures.upFront.get(agent) ?? { before: figures.total.before === null ? null : 0, after: 0 };
-      checks.push(check(limit, agent, figure));
+      // An agent that keeps nothing is checked as zero, which takes no count of its own.
+      checks.push(check(limit, agent, figure, own && !!figures.ownCounted?.has(agent)));
     }
     if (general && !applied) {
-      const result = figures.upFront.size ? "replaced" : "no-agent";
+      const result = sessionProviders.some(keeps) ? "replaced" : "no-agent";
       checks.push({ name, agent: null, limit: general.value, before: null, after: null, result });
     }
   }
@@ -152,15 +240,48 @@ function share(check: LimitCheck): string {
   return ` (${signed(Math.round((((check.after ?? 0) - before) * 1000) / before) / 10)}%)`;
 }
 
+const uncountedWhy: Record<UncountedReason, string> = {
+  none: "Strata has no count of its own for it",
+  "not-counted": "it was not counted with its own tokens in this run; add --precise with a credential",
+  estimate: "its own count fell back to the byte estimate in this run",
+  partial: "a file it keeps at session start has no count of its own",
+};
+
+/** How a provider was counted in the run, as `providerMeasurements` records it. */
+export type RunMeasurement = Pick<ProviderMeasurementMetadata, "provider" | "fallbacks">;
+
+/**
+ * Why an agent's count fell back, such as ": ANTHROPIC_API_KEY is not set", from the reasons the run
+ * recorded. Those name a missing credential or a failed method, never a credential's value or file
+ * content. It leaves out how to install a missing CLI, and that no local tokenizer exists, which no
+ * one can act on.
+ */
+function fallbackWhy(agent: SessionProvider, measurements: readonly RunMeasurement[]): string {
+  const reasons = (measurements.find(({ provider }) => provider === agent)?.fallbacks ?? [])
+    .filter((reason) => !reason.startsWith("no local exact "))
+    .map((reason) => (reason.includes(" failed: ") ? reason : reason.split("; ")[0]!));
+  return reasons.length ? `: ${reasons.join("; ")}` : "";
+}
+
 interface LimitNote {
   over: boolean;
   text: string;
 }
 
 /** What to say about each limit passed or applied to no agent; nothing for those within. */
-function limitNotes(checks: readonly LimitCheck[]): LimitNote[] {
+function limitNotes(checks: readonly LimitCheck[], measurements: readonly RunMeasurement[]): LimitNote[] {
   return checks.flatMap((check): LimitNote[] => {
     if (check.result === "within") return [];
+    if (check.result === "no-count") {
+      const agent = sessionProviderNames[check.agent!];
+      const why = `${uncountedWhy[check.uncounted!]}${check.uncounted === "estimate" ? fallbackWhy(check.agent!, measurements) : ""}`;
+      return [
+        {
+          over: false,
+          text: `--${check.name} ${check.limit} not applied to ${agent}: --limit-measurement provider needs ${agent}'s own count, and ${why}.`,
+        },
+      ];
+    }
     if (notApplied(check.result)) {
       const why =
         check.result === "no-agent"
@@ -168,7 +289,7 @@ function limitNotes(checks: readonly LimitCheck[]): LimitNote[] {
           : "each agent that keeps text at session start has its own limit";
       return [{ over: false, text: `--${check.name} ${check.limit} applied to no agent: ${why}.` }];
     }
-    const what = subject(check);
+    const what = `${subject(check)}${check.measurement === "provider" ? ", in its own count," : ""}`;
     const delta = (check.after ?? 0) - (check.before ?? 0);
     return [
       {
@@ -181,18 +302,27 @@ function limitNotes(checks: readonly LimitCheck[]): LimitNote[] {
   });
 }
 
-/** One line per limit that was passed or applied to no agent, for the terminal. */
-export function limitMessages(checks: readonly LimitCheck[]): string[] {
-  return limitNotes(checks).map(({ over, text }) => `${over ? "Over limit" : "Limit not applied"}: ${text}`);
+/**
+ * One line per limit that was passed or not applied, for the terminal. With the run's
+ * `measurements`, a limit not applied because a count fell back also says why it did.
+ */
+export function limitMessages(checks: readonly LimitCheck[], measurements: readonly RunMeasurement[] = []): string[] {
+  return limitNotes(checks, measurements).map(
+    ({ over, text }) => `${over ? "Over limit" : "Limit not applied"}: ${text}`,
+  );
 }
 
 /**
  * The same notes as GitHub Actions workflow commands: an error, or a warning under `--on-limit warn`,
- * for each limit passed, and a warning for each limit applied to no agent.
+ * for each limit passed, and a warning for each limit not applied.
  */
-export function limitAnnotations(checks: readonly LimitCheck[], level: "error" | "warning"): string[] {
+export function limitAnnotations(
+  checks: readonly LimitCheck[],
+  level: "error" | "warning",
+  measurements: readonly RunMeasurement[] = [],
+): string[] {
   const command = (text: string) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-  return limitNotes(checks).map(({ over, text }) =>
+  return limitNotes(checks, measurements).map(({ over, text }) =>
     over
       ? `::${level} title=Strata context limit::${command(text)}`
       : `::warning title=Strata context limit not applied::${command(text)}`,
@@ -212,10 +342,16 @@ export function limitResult(checks: readonly LimitCheck[] | undefined): "none" |
 /** A one-line summary of the checks, such as "Over 1 of 3 limits set for this run." */
 export function limitSummary(checks: readonly LimitCheck[]): string {
   const over = checks.filter((check) => check.result === "over").length;
-  const unused = checks.filter((check) => notApplied(check.result)).length;
-  const within = checks.length - over - unused;
+  const unused = checks.filter((check) => unassigned(check.result)).length;
+  const uncounted = checks.filter((check) => check.result === "no-count").length;
+  const within = checks.length - over - unused - uncounted;
   const limits = `${checks.length} limit${checks.length === 1 ? "" : "s"}`;
   if (!over && !within) {
+    if (uncounted) {
+      return checks.length === 1
+        ? "The 1 limit set for this run was not applied."
+        : `None of the ${limits} set for this run was applied.`;
+    }
     return checks.length === 1
       ? "The 1 limit set for this run applied to no agent."
       : `None of the ${limits} set for this run applied to an agent.`;
@@ -225,7 +361,11 @@ export function limitSummary(checks: readonly LimitCheck[]): string {
     : within === checks.length
       ? `Within ${checks.length === 1 ? "the" : "all"} ${limits}`
       : `Within ${within} of ${limits}`;
-  return `${lead} set for this run${unused ? `; ${unused} applied to no agent` : ""}.`;
+  const notes = [
+    ...(unused ? [`${unused} applied to no agent`] : []),
+    ...(uncounted ? [`${uncounted} not applied without an agent's own count`] : []),
+  ];
+  return `${lead} set for this run${notes.map((note) => `; ${note}`).join("")}.`;
 }
 
 /** The Markdown table of checks for `strata diff`. */
@@ -238,10 +378,11 @@ export function limitLines(checks: readonly LimitCheck[]): string[] {
     within: "Within",
     "no-agent": "Not applied: no agent keeps text at session start",
     replaced: "Not applied: each agent has its own limit",
+    "no-count": "Not applied: no count of its own",
   };
   const rows = checks.map((check) => {
     const what = subject(check);
-    const label = `${what[0]!.toUpperCase()}${what.slice(1)}${isIncrease(check.name) ? ", increase" : ""}`;
+    const label = `${what[0]!.toUpperCase()}${what.slice(1)}${check.measurement === "provider" && check.result !== "no-count" ? " (own count)" : ""}${isIncrease(check.name) ? ", increase" : ""}`;
     const measured =
       check.after === null
         ? "—"
@@ -261,5 +402,11 @@ export function limitLines(checks: readonly LimitCheck[]): string[] {
     "",
     "These limits were set for this run. Being over one means a figure passed the number chosen for it, not that the configuration got worse.",
     "",
+    ...(checks.some((check) => check.measurement === "provider")
+      ? [
+          "Session-start limits marked own count use the agent's own count of the files it keeps, plus skill listings in the byte estimate. The other limits use the byte estimate.",
+          "",
+        ]
+      : []),
   ];
 }
