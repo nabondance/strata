@@ -138,7 +138,7 @@ Both commands can check token limits you choose. None is set by default, and Str
 | `--limit-up-front-tokens [agent=]<n>`   | What each agent keeps at session start (see [up-front context](decisions.md#up-front-context)) | `diff`, `analyze` |
 | `--limit-up-front-increase [agent=]<n>` | Its growth from base to head                                                                   | `diff`            |
 
-Limits use the byte estimate, never the provider counts (Codex's, or those from `--precise`). The percentage change is shown beside each increase, but it is never a limit.
+Limits use the byte estimate, never the provider counts (Codex's, or those from `--precise`); see [a budget in one agent's own tokens](#a-budget-in-one-agents-own-tokens). The percentage change is shown beside each increase, but it is never a limit.
 
 #### Limits for one agent
 
@@ -150,6 +150,20 @@ If no agent is left for the general limit, for example because no agent keeps te
 strata diff --base <base-commit> --head <head-commit> --limit-increase 500 --limit-up-front-tokens claude=8000
 strata analyze --limit-up-front-tokens 8000 --format json --output report.json
 ```
+
+#### A budget in one agent's own tokens
+
+A limit uses the byte estimate, so a budget set in one model's tokens does not carry over as is. Markdown with code, tables, or non-English text can count well above its estimate, so a limit taken straight from such a budget lets files over it through.
+
+`--precise` does not change the check. It adds each provider's totals beside the estimate, and those totals cover every file the provider reads, on demand as well as at session start, so they are not the figure a session-start limit checks.
+
+To hold a budget in Claude's tokens, calibrate the limit on your default branch:
+
+1. Run `strata analyze --precise` there and open the report's Claude tab.
+2. The **At session start** panel lists the files Claude keeps up front, with their estimate. The tracked-components table gives Claude's count for each.
+3. Divide Claude's count for those files by their estimate, then set the limit to your budget divided by that ratio, rounded down.
+
+The ratio depends on the kind of text, so measure it again when the instructions change in kind, and leave some margin below the budget.
 
 #### What a run prints and returns
 
