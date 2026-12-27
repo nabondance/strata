@@ -20,6 +20,8 @@
 
 **See how your agent context evolved across Git history.** [Browse example reports →](https://nabondance.github.io/strata/)
 
+> **Are you an AI agent?** Read the [`strata-interpret` skill](skills/strata-interpret/SKILL.md) before you interpret any Strata output.
+
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/providers/claude-dark.svg"><img src="docs/brand/providers/claude.svg" alt="" width="20" height="20" align="top"></picture>&nbsp;Claude Code&nbsp;&nbsp;&nbsp;
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/providers/codex-dark.svg"><img src="docs/brand/providers/codex.svg" alt="" width="20" height="20" align="top"></picture>&nbsp;Codex&nbsp;&nbsp;&nbsp;
